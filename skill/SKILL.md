@@ -3,7 +3,7 @@ name: finances
 description: Use when the owner asks about his spending, transactions to review, categories or money rules.
 version: 0.1.0
 author: Hermes Agent
-license: GPL-3.0-only
+license: MIT
 platforms: [linux, macos]
 metadata:
   hermes:

@@ -13,7 +13,7 @@
   "sha256": "d6b61e59d75499b808d3e4c7bf4e8dfb2547b558cccd5eeb6bc3e1cac727f5c8",
   "destination": "templates/money/web/theme-client.js",
   "modified": false,
-  "license": "GPL-3.0-only (repository license)",
+  "license": "MIT (repository license)",
   "adoption": "James explicitly requested builder skin inheritance MVP, 12 October 2026",
   "contribution": "framework-independent appearance-only consumer; no agent/data authority",
   "transitive_dependencies": []
