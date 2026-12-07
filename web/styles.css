@@ -1,6 +1,8 @@
 /* Finances. Solid surfaces so everything reads on any wallpaper; colours come from the skin. */
 /* Kit colours only (no literals; tests/no-hex.sh). Positive = success role, warning = warning role, both with the kit fallbacks wizard-layout.css uses for .wz-pill. */
 :root { --pos: var(--wz-success, var(--accent)); --warn: var(--wz-warning, var(--danger)); }
+/* One solid panel colour (money#53): hosted, --wz-overlay and --wz-surface* are see-through and --wz-panel is not sent. */
+:root { --app-panel: var(--wz-panel, var(--wz-base, var(--canvas))); }
 .mn-app { --base: var(--wz-base, var(--canvas)); --solid: color-mix(in srgb, var(--ink) 9%, var(--base)); --solid-2: color-mix(in srgb, var(--ink) 16%, var(--base)); }
 .mn-app [hidden] { display: none !important; }
 /* Opened directly in a tab the shell's kit tokens are absent: give the shared sheet its spacing and base. */
@@ -90,8 +92,7 @@ html.wz-hosted .mn-tabs button { min-height: 44px; gap: 1px; }
 .mn-rules li { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13.5px; }
 
 /* Pop-ups: the shared .wz-sheet (wizard-layout.css + wizard-sheet.js). Only the inside is Money's.
- * Opaque base when the shell's overlay token is missing (opened directly in a tab). */
-.wz-sheet.mn-dlg { background: var(--wz-overlay, var(--base)); }
+ * Always opaque (money#53): the overlay tint over the solid --app-panel. */
 .mn-dlg[open] { display: flex; flex-direction: column; gap: 8px; }
 .mn-dlg > .wz-sheet-x { flex: none; align-self: flex-end; margin: 0 -6px -36px 0; }
 .mn-dlg > .wz-sheet-x + * { margin-right: 40px; }

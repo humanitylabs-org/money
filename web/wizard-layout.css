@@ -32,9 +32,10 @@
 .wz-more > summary::-webkit-details-marker { display: none; }
 
 /* ---------- the one pop-up (rule 4): bottom sheet when narrow, centred card when wide. Behaviour: style/sheet.js ---------- */
-.wz-sheet { color: var(--ink); background: var(--wz-overlay); border: 1px solid var(--line-2); border-radius: var(--r); padding: var(--wz-space-4); width: min(520px, calc(100% - 24px)); max-width: none; max-height: 85%; overflow: auto; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+/* Opaque (money#53): the shell's overlay is only a tint, painted over a solid panel, so nothing behind shows through. */
+.wz-sheet { color: var(--ink); background: linear-gradient(var(--wz-overlay, transparent), var(--wz-overlay, transparent)), var(--app-panel); border: 1px solid var(--line-2); border-radius: var(--r); padding: var(--wz-space-4); width: min(520px, calc(100% - 24px)); max-width: none; max-height: 85%; overflow: auto; }
 .wz-sheet::backdrop { background: color-mix(in srgb, var(--wz-base) 74%, transparent); }
-.wz-sheet-x { position: sticky; top: 0; float: right; width: 36px; height: 36px; margin: -6px -6px 0 8px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); background: var(--fill); font-size: 18px; line-height: 1; z-index: 1; }
+.wz-sheet-x { position: sticky; top: 0; float: right; width: 36px; height: 36px; margin: -6px -6px 0 8px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); background: linear-gradient(var(--fill), var(--fill)), var(--app-panel); font-size: 18px; line-height: 1; z-index: 1; } /* opaque: sheet text scrolls under this sticky control */
 .wz-sheet-grip { display: none; }
 .wz-sheet > h2 { margin: 0 0 var(--wz-space-3); font-size: 17px; font-weight: 700; }
 @media (max-width: 599px) {
