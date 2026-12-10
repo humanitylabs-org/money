@@ -27,7 +27,7 @@ DATA = Path(os.environ.get('DATA_DIR', ROOT / '.data'))
 APP_ID = 'finances'
 # The app was Money (id money, at /money/) until 0.16.10 (money#28): old links and bookmarks still land here.
 OLD_IDS = ('money',)
-VERSION = '0.16.17'
+VERSION = '0.16.18'
 PREFIX = '/' + APP_ID
 PORT = os.environ.get('PORT', '8809')
 SYNC_MINUTES = float(os.environ.get('MONEY_SYNC_MINUTES', '30'))
@@ -2759,11 +2759,18 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get('Host') or '').lower() not in TRUSTED_HOSTS:
             self.send(403, {'error': 'Unknown host.'}); return True
         origin = (self.headers.get('Origin') or '').lower()
-        if origin and origin not in TRUSTED_ORIGINS:
+        if origin and origin not in TRUSTED_ORIGINS and not (origin == 'null' and self.page_file()):
             self.send(403, {'error': 'Cross-origin request refused.'}); return True
         if write and not origin and (self.headers.get('Sec-Fetch-Site') or '') == 'cross-site':
             self.send(403, {'error': 'Cross-origin request refused.'}); return True
         return False
+
+    def page_file(self):
+        """A GET/HEAD of one of the page's own script/style/icon files. Wizard's sealed app windows (browser boundary,
+        wizard-os#133) load them from an opaque origin, and Chromium names it `Origin: null` even on a plain script or
+        stylesheet load; they hold no data, so that may load them. The page, the API and writes keep the rule."""
+        name = self.route()[1:]
+        return self.command in ('GET', 'HEAD') and '/' not in name and Path(name).suffix in ('.js', '.css', '.svg')
 
     def send(self, code, body=None, kind='application/json'):
         b = body if isinstance(body, bytes) else b'' if body is None else json.dumps(body, ensure_ascii=False).encode()
