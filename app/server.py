@@ -90,6 +90,7 @@ def db():
       CREATE TABLE IF NOT EXISTS hints (id TEXT PRIMARY KEY, akey TEXT, date TEXT, amount REAL, merchant TEXT,
         category TEXT, seen TEXT);
       CREATE TABLE IF NOT EXISTS local_meta (id TEXT PRIMARY KEY, how TEXT, file TEXT, added TEXT);
+      CREATE TABLE IF NOT EXISTS wallet (id TEXT PRIMARY KEY, address TEXT NOT NULL, data TEXT, at TEXT);
     ''')
     if 'kind' not in {r[1] for r in c.execute('PRAGMA table_info(categories)')}:
         c.execute('ALTER TABLE categories ADD COLUMN kind TEXT')   # expense | income | transfer (None = guess by name)
@@ -356,6 +357,10 @@ def _scheduler():
                 networth()
                 check_alerts()
         except Exception:  # noqa: BLE001 - keep scheduling after a failed sync
+            pass
+        try:
+            _wallet_loop_once()
+        except Exception:  # noqa: BLE001 - a wallet read never stops bank syncs
             pass
         time.sleep(60)
 
@@ -1238,17 +1243,99 @@ def _btc_price(c):
 def manual_accounts(c):
     rows = [dict(r) for r in c.execute('SELECT id,name,kind,amount,note,updated FROM manual ORDER BY name')]
     price = _btc_price(c) if any(r['kind'] == 'btc' for r in rows) else {}
+    wallets = {w['id']: w for w in c.execute('SELECT id,address,data,at FROM wallet')} if any(r['kind'] == 'evm' for r in rows) else {}
     for r in rows:
         r['balance'] = round((r['amount'] or 0) * price['price'], 2) if r['kind'] == 'btc' and price.get('price') else (r['amount'] if r['kind'] != 'btc' else None)
         if r['kind'] == 'btc':
             r['btc_price'] = price.get('price')
             r['price_stale'] = bool(price.get('stale'))
+        if r['kind'] == 'evm':
+            w = wallets.get(r['id'])
+            data = json.loads(w['data']) if w and w['data'] else {}
+            r['address'] = w['address'] if w else None
+            r['breakdown'] = _evm.breakdown(data)
+            r['as_of'] = data.get('at')
+            r['failed'] = _evm.failed_names(data)
+            r['networks'] = sorted({b['network'] for b in r['breakdown']})
     return rows
+
+
+# ---- crypto wallets (switch crypto-wallets, #57): a public EVM address valued live across networks (app/evm.py) ----
+WALLET_LOCK = threading.Lock()   # one scan at a time; a scan reads ~12 networks in parallel
+
+
+def wallet_detail(m):
+    """One line for the agent and the net worth list: what the wallet holds where, and what is stale."""
+    parts = [f"{b['amount']:.6g} {b['token']} on {b['network']} (${b['usd']:,.2f}{', stale' if b['stale'] else ''})" for b in m.get('breakdown') or []]
+    text = f"Crypto wallet {_evm.short(m['address'])}" if m.get('address') else 'Crypto wallet'
+    text += ': ' + ('; '.join(parts) if parts else 'nothing held yet')
+    if m.get('failed'):
+        text += ' · not read this time (last good value kept): ' + ', '.join(m['failed'])
+    if m.get('as_of'):
+        text += f" · as of {m['as_of']}"
+    return text
+
+
+def wallet_refresh(mid=None):
+    """Read the wallet(s) on every network and store the dollar total as the manual account's balance. A network that
+    fails keeps its last good holdings (stale), so the total never drops to 0 because an RPC was down."""
+    if not switch_on('crypto-wallets'):
+        raise Problem(400, 'Crypto wallets are switched off.')
+    c = db()
+    try:
+        q = "SELECT m.id, w.address, w.data FROM manual m JOIN wallet w ON w.id = m.id WHERE m.kind='evm'"
+        todo = [dict(r) for r in c.execute(q + (' AND m.id=?' if mid else ''), ((mid,) if mid else ()))]
+    finally:
+        c.close()
+    if mid and not todo:
+        raise Problem(404, 'No such wallet.')
+    done = []
+    with WALLET_LOCK:
+        for w in todo:
+            data = _evm.scan(w['address'], json.loads(w['data']) if w['data'] else None)
+            with LOCK:
+                c = db()
+                try:
+                    with c:
+                        if c.execute("SELECT 1 FROM wallet WHERE id=? AND address=?", (w['id'], w['address'])).fetchone():
+                            c.execute('UPDATE wallet SET data=?, at=? WHERE id=?', (json.dumps(data), data['at'], w['id']))
+                            c.execute('UPDATE manual SET amount=?, updated=? WHERE id=?', (data['total'], data['at'], w['id']))
+                finally:
+                    c.close()
+            done.append({'id': w['id'], 'total': data['total'], 'failed': _evm.failed_names(data)})
+    if mid:
+        return dict(done[0], ok=True)
+    return {'ok': True, 'wallets': done}
+
+
+def _wallet_loop_once():
+    """Scheduled refresh: every MONEY_SYNC_MINUTES, like bank data."""
+    if not switch_on('crypto-wallets'):
+        return
+    c = db()
+    try:
+        last = _setting(c, 'wallets_at') or 0
+        any_wallet = c.execute("SELECT 1 FROM manual WHERE kind='evm' LIMIT 1").fetchone()
+    finally:
+        c.close()
+    if not any_wallet or time.time() - last < SYNC_MINUTES * 60:
+        return
+    with LOCK:
+        c = db()
+        try:
+            with c:
+                _set(c, 'wallets_at', time.time())
+        finally:
+            c.close()
+    wallet_refresh()
+    networth()
 
 
 def manual_save(body):
     name = str(body.get('name') or '').strip()[:60]
     kind = body.get('kind')
+    if kind == 'evm' and switch_on('crypto-wallets'):
+        return _wallet_save(body)
     if not name:
         raise Problem(400, 'Give the account a name.')
     if kind not in ('btc', 'usd'):
@@ -1266,9 +1353,42 @@ def manual_save(body):
             with c:
                 c.execute('INSERT OR REPLACE INTO manual VALUES (?,?,?,?,?,?)', (mid, name, kind, round(amount, 8),
                           (str(body.get('note') or '').strip()[:200] or None), _now()))
+                c.execute('DELETE FROM wallet WHERE id=?', (mid,))
         finally:
             c.close()
     return {'ok': True, 'id': mid}
+
+
+def _wallet_save(body):
+    """Add a crypto wallet, or turn an existing manual account into one (same id). Only the public address is kept."""
+    raw = str(body.get('address') or '').strip()
+    addr = _evm.valid_address(raw)
+    if not addr:
+        if re.fullmatch(r'(0x)?[0-9a-fA-F]{64}', raw) or len(raw.split()) >= 12:
+            raise Problem(400, 'That looks like a private key or seed phrase: never paste those. Paste the public 0x address instead.')
+        raise Problem(400, 'Paste a wallet address: 0x followed by 40 letters and digits.')
+    name = str(body.get('name') or '').strip()[:60] or f'Wallet {_evm.short(addr)}'
+    mid = str(body.get('id') or '') or 'm' + secrets_token()
+    note = str(body.get('note') or '').strip()[:200] or None
+    with LOCK:
+        c = db()
+        try:
+            with c:
+                old = c.execute('SELECT address FROM wallet WHERE id=?', (mid,)).fetchone()
+                same = old and old['address'].lower() == addr.lower()
+                prev = c.execute("SELECT amount FROM manual WHERE id=? AND kind='evm'", (mid,)).fetchone()
+                c.execute('INSERT OR REPLACE INTO manual VALUES (?,?,?,?,?,?)', (mid, name, 'evm', prev['amount'] if (prev and same) else 0, note, _now()))
+                if not same:
+                    c.execute('INSERT OR REPLACE INTO wallet VALUES (?,?,?,?)', (mid, addr, None, None))
+        finally:
+            c.close()
+    if same:
+        return {'ok': True, 'id': mid}
+    try:
+        got = wallet_refresh(mid)
+    except Problem:
+        got = {}
+    return {'ok': True, 'id': mid, 'total': got.get('total'), 'failed': got.get('failed') or []}
 
 
 def secrets_token():
@@ -1283,6 +1403,7 @@ def manual_delete(mid):
             with c:
                 if not c.execute('DELETE FROM manual WHERE id=?', (mid,)).rowcount:
                     raise Problem(404, 'No such account.')
+                c.execute('DELETE FROM wallet WHERE id=?', (mid,))
         finally:
             c.close()
     return {'ok': True}
@@ -1314,7 +1435,8 @@ def networth():
         for m in manual_accounts(c):
             if m['balance'] is not None:
                 rows.append({'name': m['name'], 'institution': 'Manual', 'origin': 'manual', 'origin_name': 'Manual', 'balance': m['balance'], 'as_of': m['updated'],
-                             'detail': f"{m['amount']:g} BTC" if m['kind'] == 'btc' else None})
+                             'detail': f"{m['amount']:g} BTC" if m['kind'] == 'btc' else wallet_detail(m) if m['kind'] == 'evm' else None,
+                             **({'kind': 'evm', 'breakdown': m['breakdown'], 'failed': m['failed']} if m['kind'] == 'evm' else {})})
         assets = round(sum(r['balance'] for r in rows if r['balance'] > 0), 2)
         debts = round(sum(r['balance'] for r in rows if r['balance'] < 0), 2)
         total = round(assets + debts, 2)
@@ -1696,7 +1818,8 @@ def overview():
         if hist:
             hist['showing'] = sum(1 for r in allrows if r['origin'] == 'import')
         out = {'source': src, 'source_name': next((s['name'] for s in srcs if s['id'] == src and s.get('via')), NAMES.get(src, src)), 'sources': srcs, 'chosen': bool(_setting(c, 'source')),
-               'accounts': accts, 'hidden_accounts': hidden_accts, 'manual': manual_accounts(c), 'history': hist,
+               'accounts': accts, 'hidden_accounts': hidden_accts, 'manual': [dict(m, detail=wallet_detail(m)) if m['kind'] == 'evm' else m for m in manual_accounts(c)], 'history': hist,
+               'crypto_wallets': switch_on('crypto-wallets'),
                'to_review': sum(1 for r in allrows if not r['reviewed']), 'transactions': len(allrows),
                'categories': cats, 'category_kinds': _kinds(c), 'category_groups': _groups(c),
                'released_holds': _setting(c, 'released') or [], 'rules': _rules(c), 'free_check': free_check(c),
@@ -2129,6 +2252,7 @@ def local_import(body):
 # whole time, and forgetting the SimpleFIN token in Actual goes straight back to the SimpleFIN app, with nothing lost.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import actual as _act   # noqa: E402  (app/actual.py: the sync client)
+import evm as _evm   # noqa: E402  (app/evm.py: crypto wallet balances, #57)
 
 ACTUAL_URL = os.environ.get('MONEY_ACTUAL_URL', 'http://finances-actual:5006').strip()
 ACTUAL_SECONDS = float(os.environ.get('MONEY_ACTUAL_SECONDS', '60'))
@@ -2709,6 +2833,24 @@ LOCAL_TOOL = {'name': 'money_add_transaction', 'description': "Add one transacti
               'annotations': {'readOnlyHint': False, 'destructiveHint': False}}
 
 
+def _tools():
+    """With the crypto-wallets switch on, money_manual_account also takes kind 'evm' with an address."""
+    if not switch_on('crypto-wallets'):
+        return TOOLS
+    out = []
+    for t in TOOLS:
+        if t['name'] == 'money_manual_account':
+            t = json.loads(json.dumps(t))
+            t['description'] += (" kind 'evm' = a crypto wallet: give its public 0x address instead of an amount (name optional); Finances reads"
+                                 " its coins and tokens on the main EVM networks, values them live and refreshes them on every sync.")
+            props = t['inputSchema']['properties']
+            props['kind']['enum'] = ['btc', 'usd', 'evm']
+            props['address'] = {'type': 'string', 'description': 'Public 0x wallet address (kind evm only).'}
+            t['inputSchema']['required'] = ['kind']
+        out.append(t)
+    return out
+
+
 def rpc(msg):
     if not isinstance(msg, dict):
         return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Expected a JSON-RPC object.'}}
@@ -2719,7 +2861,7 @@ def rpc(msg):
         if m == 'initialize':
             r = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}, 'serverInfo': {'name': APP_ID, 'version': VERSION}}
         elif m == 'tools/list':
-            r = {'tools': TOOLS + [LOCAL_TOOL]}
+            r = {'tools': _tools() + [LOCAL_TOOL]}
         elif m == 'tools/call':
             a, n = p.get('arguments') or {}, p.get('name')
             fn = {'money_overview': lambda: overview(), 'money_transactions': lambda: transactions(a),
@@ -2896,6 +3038,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r'/api/manual/([A-Za-z0-9]{1,20})/delete', path)
             if m:
                 return self.send(200, manual_delete(m.group(1)))
+            m = re.fullmatch(r'/api/manual/([A-Za-z0-9]{1,20})/refresh', path)
+            if m:
+                return self.send(200, wallet_refresh(m.group(1)))
             if path == '/api/import':
                 return self.send(200, import_setup(b))
             if path == '/api/source':
@@ -2941,7 +3086,11 @@ import threading as _sw_threading
 from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
-SWITCHES = []
+SWITCHES = [
+    {'id': 'crypto-wallets', 'name': 'Crypto wallets', 'description': 'Add a crypto wallet by its public 0x address: Finances reads its coins '
+     'and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain, '
+     'values them in dollars on every sync and counts them in net worth.', 'default': False, 'issues': ['humanitylabs-org/money#57']},
+]
 RETIRED_SWITCHES = {'offline-import', 'actual-budget'}   # now on for everyone (#29, #38); stored values are cleared at start
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
