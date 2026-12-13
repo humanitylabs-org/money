@@ -50,6 +50,8 @@ Add manual accounts for things no bank sees, like a cold-storage Bitcoin wallet 
 
 Finances reads from a bank-connection app on your box: SimpleFIN by default, or Monarch or Teller if you have those. It never changes the bank's data. Your reviews, categories, names, notes and rules live in Finances' own database, so a fresh sync never overwrites them, and switching connections keeps each connection's edits.
 
+Crypto wallets: with the "Crypto wallets" switch on, a manual account can be a public 0x wallet address instead of a number. Finances reads its coins and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain over public networks (no keys, no sign-in), values them in dollars on every sync and counts them in net worth.
+
 No bank connection yet? With the "Use Finances without a bank" switch on, import a CSV, OFX or QFX file downloaded from any bank's website (columns are remembered per bank, and importing again skips what's already there), or add spending by hand. Those transactions get the same review, categories, rules and monthly spending.
 
 Reply: open a transaction (or an alert at the top) and tap Reply to start a new chat with your agent about it. It opens an unsent Chats draft with the item attached; Finances never sends anything.
