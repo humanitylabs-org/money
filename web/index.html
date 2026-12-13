@@ -167,14 +167,23 @@
       <div class="mn-chips" id="m-kind">
         <button type="button" class="mn-chip on" data-kind="btc">Bitcoin</button>
         <button type="button" class="mn-chip" data-kind="usd">Dollars</button>
+        <button type="button" class="mn-chip" data-kind="evm" id="m-kind-evm" hidden>Crypto wallet</button>
       </div>
-      <label class="mn-lab" for="m-amount" id="m-amount-lab">Amount in BTC</label>
-      <input id="m-amount" class="wz-input" inputmode="decimal" placeholder="0.25">
+      <div id="m-amount-box">
+        <label class="mn-lab" for="m-amount" id="m-amount-lab">Amount in BTC</label>
+        <input id="m-amount" class="wz-input" inputmode="decimal" placeholder="0.25">
+      </div>
+      <div id="m-addr-box" hidden>
+        <label class="mn-lab" for="m-addr">Wallet address</label>
+        <input id="m-addr" class="wz-input" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="42">
+      </div>
       <p class="mn-small" id="m-hint">Valued at the live Bitcoin price. Never type a seed phrase or private key here.</p>
+      <div id="m-wallet" hidden></div>
       <label class="mn-lab" for="m-note">Note</label>
       <input id="m-note" class="wz-input" maxlength="200" placeholder="Optional">
       <div class="mn-sheet-btns">
         <button type="button" class="mn-btn mn-go" id="m-save">Save</button>
+        <button type="button" class="mn-btn" id="m-refresh" hidden>Refresh</button>
         <button type="button" class="mn-btn" id="m-del" hidden>Delete</button>
         <button type="button" class="mn-btn" id="m-close">Close</button>
       </div>

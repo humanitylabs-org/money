@@ -609,6 +609,7 @@ let nwRange = 'ytd', nwData = null;
 const TAG = { bank: 'bank', manual: 'manual', import: 'import' };
 async function loadNetWorth() { await get('api/networth', paintNetWorth); }
 function acctIcon(a) {
+  if (a.origin === 'manual' && a.kind === 'evm') return h('span', 'mn-av mn-btc', 'Ξ');
   if (a.origin === 'manual') { const e = h('span', 'mn-av mn-btc', a.detail && /BTC/.test(a.detail) ? '₿' : '$'); if (!(a.detail && /BTC/.test(a.detail))) e.style.setProperty('--c', POS); return e; }
   return card({ institution: a.institution, account_name: a.name, last_four: a.last_four });
 }
@@ -630,7 +631,7 @@ function paintNetWorth(data) {
     const ul = h('ul', 'mn-accts mn-card-list');
     for (const a of list) {
       const li = h('li'); const n = h('span', 'mn-row-n');
-      const sub = h('small', ''); sub.append(h('span', 'mn-tag ' + TAG[a.origin], a.origin === 'import' ? 'History' : a.origin_name), ' ', [a.detail, a.institution !== 'Manual' ? a.institution : null, a.origin === 'import' && a.as_of ? 'as of ' + day(String(a.as_of).slice(0, 10)) : null].filter(Boolean).join(' · '));
+      const sub = h('small', ''); sub.append(h('span', 'mn-tag ' + TAG[a.origin], a.origin === 'import' ? 'History' : a.origin_name), ' ', [a.kind === 'evm' ? walletSub({ ...a, networks: [...new Set((a.breakdown || []).map((b) => b.network))], address: null }) : a.detail, a.institution !== 'Manual' ? a.institution : null, a.origin === 'import' && a.as_of ? 'as of ' + day(String(a.as_of).slice(0, 10)) : null].filter(Boolean).join(' · '));
       n.append(h('b', '', shortAcct(a.name)), sub);
       const right = h('span', 'mn-nwamt'); const bar = h('i'); bar.style.width = Math.max(3, Math.abs(a.balance) / max * 100) + '%';
       const bg = h('span', 'mn-abg ' + cls); bg.append(bar);
@@ -741,7 +742,7 @@ function renderAccounts() {
     for (const m of ov.manual) {
       const li = h('li', 'mn-tap'); li.tabIndex = 0; li.onclick = () => openManual(m);
       const n = h('span', 'mn-row-n');
-      const sub = m.kind === 'btc' ? `${(+m.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC` + (m.btc_price ? ` at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : ' · price unavailable') : 'Dollars';
+      const sub = m.kind === 'evm' ? walletSub(m) : m.kind === 'btc' ? `${(+m.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC` + (m.btc_price ? ` at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : ' · price unavailable') : 'Dollars';
       n.append(h('b', '', m.name), h('small', '', sub + ' · updated ' + day(String(m.updated).slice(0, 10))));
       li.append(n, h('span', 'mn-amt pos', m.balance == null ? '—' : money(m.balance))); ul.append(li);
     }
@@ -813,16 +814,43 @@ el('actual-forget').onclick = async () => {
 };
 /* ---------- manual accounts ---------- */
 let mcur = null, mkind = 'btc';
+const shortAddr = (a) => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';
+function walletSub(m) {
+  const nets = m.networks?.length || 0;
+  return ['Crypto wallet', shortAddr(m.address), nets ? `${nets} network${nets === 1 ? '' : 's'}` : 'nothing held yet', m.failed?.length ? 'some networks not read' : null].filter(Boolean).join(' · ');
+}
 function setKind(k) {
   mkind = k; el('m-kind').querySelectorAll('.mn-chip').forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
   el('m-amount-lab').textContent = k === 'btc' ? 'Amount in BTC' : 'Balance in dollars';
   el('m-amount').placeholder = k === 'btc' ? '0.25' : '1000';
-  el('m-hint').hidden = k !== 'btc';
+  el('m-amount-box').hidden = k === 'evm'; el('m-addr-box').hidden = k !== 'evm';
+  el('m-hint').hidden = k === 'usd';
+  el('m-hint').textContent = k === 'evm'
+    ? 'Paste the public 0x address only, never a seed phrase or private key. Finances reads its coins and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain on every sync.'
+    : 'Valued at the live Bitcoin price. Never type a seed phrase or private key here.';
+  el('m-name').placeholder = k === 'evm' ? 'Optional: Wallet 0x1234…abcd' : 'e.g. Cold storage';
+  paintWallet(k === 'evm' && mcur?.kind === 'evm' ? mcur : null);
+}
+function paintWallet(m) {
+  const box = el('m-wallet'); box.replaceChildren(); box.hidden = !m; el('m-refresh').hidden = !m || !ov?.crypto_wallets;
+  if (!m) return;
+  const rows = m.breakdown || [];
+  const ul = h('ul', 'mn-accts');
+  for (const b of rows) {
+    const li = h('li'); const n = h('span', 'mn-row-n');
+    n.append(h('b', '', b.token), h('small', '', `${(+b.amount).toLocaleString(undefined, { maximumSignificantDigits: 6 })} on ${b.network}` + (b.stale ? ' · last known' : '')));
+    li.append(n, h('span', 'mn-amt pos', money(b.usd))); ul.append(li);
+  }
+  if (rows.length) { const card = h('div', 'mn-bank'); card.append(ul); box.append(card); } else box.append(h('p', 'mn-small', m.as_of ? 'No coins or tokens with a price on any network.' : 'Not read yet.'));
+  const notes = [m.as_of ? `As of ${new Date(m.as_of).toLocaleString()}` : null, m.failed?.length ? `Not read this time, last good value kept: ${m.failed.join(', ')}` : null].filter(Boolean);
+  for (const t of notes) box.append(h('p', 'mn-small', t));
 }
 function openManual(m) {
   mcur = m || null;
   el('m-title').textContent = m ? m.name : 'New manual account';
-  el('m-name').value = m ? m.name : ''; el('m-amount').value = m ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
+  el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
+  el('m-addr').value = m?.address || '';
+  el('m-kind-evm').hidden = !(ov?.crypto_wallets || m?.kind === 'evm');
   setKind(m ? m.kind : 'btc'); el('m-del').hidden = !m; openDlg(el('msheet'));
 }
 const closeManual = () => closeDlg(el('msheet'));
@@ -832,9 +860,20 @@ el('add-manual').onclick = () => openManual(null);
 el('m-close').onclick = closeManual;
 el('m-save').onclick = async () => {
   try {
-    await api('api/manual', { id: mcur?.id, name: el('m-name').value, kind: mkind, amount: el('m-amount').value.replace(/,/g, ''), note: el('m-note').value });
-    closeManual(); say('Saved.', 'note'); refresh();
+    const body = { id: mcur?.id, name: el('m-name').value, kind: mkind, note: el('m-note').value };
+    if (mkind === 'evm') { body.address = el('m-addr').value.trim(); say('Reading the wallet on every network…', 'note'); } else body.amount = el('m-amount').value.replace(/,/g, '');
+    const r = await api('api/manual', body);
+    closeManual(); say(r.failed?.length ? `Saved. Not read this time: ${r.failed.join(', ')}.` : 'Saved.', 'note'); refresh();
   } catch (e) { say(e.message, 'error'); }
+};
+el('m-refresh').onclick = async () => {
+  if (!mcur) return;
+  const b = el('m-refresh'); b.disabled = true; b.textContent = 'Reading…';
+  try {
+    const r = await api(`api/manual/${mcur.id}/refresh`, {});
+    say(r.failed?.length ? `Updated. Not read this time: ${r.failed.join(', ')}.` : 'Updated.', 'note');
+    await refresh(); const m = ov.manual.find((x) => x.id === mcur?.id); if (m) { mcur = m; paintWallet(m); }
+  } catch (e) { say(e.message, 'error'); } finally { b.disabled = false; b.textContent = 'Refresh'; }
 };
 el('m-del').onclick = async () => {
   if (!mcur || !(await ask(`Delete ${mcur.name}?`, 'Delete'))) return;
