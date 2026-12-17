@@ -832,7 +832,7 @@ function setKind(k) {
   paintWallet(k === 'evm' && mcur?.kind === 'evm' ? mcur : null);
 }
 function paintWallet(m) {
-  const box = el('m-wallet'); box.replaceChildren(); box.hidden = !m; el('m-refresh').hidden = !m || !ov?.crypto_wallets;
+  const box = el('m-wallet'); box.replaceChildren(); box.hidden = !m; el('m-refresh').hidden = !m;
   if (!m) return;
   const rows = m.breakdown || [];
   const ul = h('ul', 'mn-accts');
@@ -850,7 +850,6 @@ function openManual(m) {
   el('m-title').textContent = m ? m.name : 'New manual account';
   el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
   el('m-addr').value = m?.address || '';
-  el('m-kind-evm').hidden = !(ov?.crypto_wallets || m?.kind === 'evm');
   setKind(m ? m.kind : 'btc'); el('m-del').hidden = !m; openDlg(el('msheet'));
 }
 const closeManual = () => closeDlg(el('msheet'));

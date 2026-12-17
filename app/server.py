@@ -1260,7 +1260,7 @@ def manual_accounts(c):
     return rows
 
 
-# ---- crypto wallets (switch crypto-wallets, #57): a public EVM address valued live across networks (app/evm.py) ----
+# ---- crypto wallets (#57, on for everyone): a public EVM address valued live across networks (app/evm.py) ----
 WALLET_LOCK = threading.Lock()   # one scan at a time; a scan reads ~12 networks in parallel
 
 
@@ -1279,8 +1279,6 @@ def wallet_detail(m):
 def wallet_refresh(mid=None):
     """Read the wallet(s) on every network and store the dollar total as the manual account's balance. A network that
     fails keeps its last good holdings (stale), so the total never drops to 0 because an RPC was down."""
-    if not switch_on('crypto-wallets'):
-        raise Problem(400, 'Crypto wallets are switched off.')
     c = db()
     try:
         q = "SELECT m.id, w.address, w.data FROM manual m JOIN wallet w ON w.id = m.id WHERE m.kind='evm'"
@@ -1310,8 +1308,6 @@ def wallet_refresh(mid=None):
 
 def _wallet_loop_once():
     """Scheduled refresh: every MONEY_SYNC_MINUTES, like bank data."""
-    if not switch_on('crypto-wallets'):
-        return
     c = db()
     try:
         last = _setting(c, 'wallets_at') or 0
@@ -1334,7 +1330,7 @@ def _wallet_loop_once():
 def manual_save(body):
     name = str(body.get('name') or '').strip()[:60]
     kind = body.get('kind')
-    if kind == 'evm' and switch_on('crypto-wallets'):
+    if kind == 'evm':
         return _wallet_save(body)
     if not name:
         raise Problem(400, 'Give the account a name.')
@@ -1819,7 +1815,6 @@ def overview():
             hist['showing'] = sum(1 for r in allrows if r['origin'] == 'import')
         out = {'source': src, 'source_name': next((s['name'] for s in srcs if s['id'] == src and s.get('via')), NAMES.get(src, src)), 'sources': srcs, 'chosen': bool(_setting(c, 'source')),
                'accounts': accts, 'hidden_accounts': hidden_accts, 'manual': [dict(m, detail=wallet_detail(m)) if m['kind'] == 'evm' else m for m in manual_accounts(c)], 'history': hist,
-               'crypto_wallets': switch_on('crypto-wallets'),
                'to_review': sum(1 for r in allrows if not r['reviewed']), 'transactions': len(allrows),
                'categories': cats, 'category_kinds': _kinds(c), 'category_groups': _groups(c),
                'released_holds': _setting(c, 'released') or [], 'rules': _rules(c), 'free_check': free_check(c),
@@ -2834,9 +2829,7 @@ LOCAL_TOOL = {'name': 'money_add_transaction', 'description': "Add one transacti
 
 
 def _tools():
-    """With the crypto-wallets switch on, money_manual_account also takes kind 'evm' with an address."""
-    if not switch_on('crypto-wallets'):
-        return TOOLS
+    """money_manual_account also takes kind 'evm' with an address."""
     out = []
     for t in TOOLS:
         if t['name'] == 'money_manual_account':
@@ -3086,12 +3079,8 @@ import threading as _sw_threading
 from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
-SWITCHES = [
-    {'id': 'crypto-wallets', 'name': 'Crypto wallets', 'description': 'Add a crypto wallet by its public 0x address: Finances reads its coins '
-     'and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain, '
-     'values them in dollars on every sync and counts them in net worth.', 'default': False, 'issues': ['humanitylabs-org/money#57']},
-]
-RETIRED_SWITCHES = {'offline-import', 'actual-budget'}   # now on for everyone (#29, #38); stored values are cleared at start
+SWITCHES = []
+RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets'}   # now on for everyone (#29, #38, #57); stored values are cleared at start
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
 _SW_LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}
