@@ -1,4 +1,4 @@
-"""Crypto wallet accounts (#57, switch crypto-wallets): a public 0x address valued live across EVM networks."""
+"""Crypto wallet accounts (#57, on for everyone): a public 0x address valued live across EVM networks."""
 import json
 import tempfile
 import unittest
@@ -58,9 +58,6 @@ class WalletTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def switch(self, on=True):
-        (Path(self.tmp.name) / 'switches.json').write_text(json.dumps({'crypto-wallets': on}))
-
     def wallet(self):
         c = self.m.db()
         try:
@@ -68,17 +65,14 @@ class WalletTests(unittest.TestCase):
         finally:
             c.close()
 
-    def test_switch_off_changes_nothing(self):
-        with self.assertRaises(self.m.Problem) as e:
-            self.m.manual_save({'name': 'w', 'kind': 'evm', 'address': ADDR})
-        self.assertIn('Bitcoin or Dollars', e.exception.message)
-        tools = {t['name']: t for t in self.m.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})['result']['tools']}
-        self.assertEqual(tools['money_manual_account']['inputSchema']['properties']['kind']['enum'], ['btc', 'usd'])
-        self.assertFalse(self.m.overview()['crypto_wallets'])
-        self.assertEqual(self.fake.calls, [])
+    def test_no_switch_left_and_stored_value_cleared(self):
+        self.assertNotIn('crypto-wallets', [x['id'] for x in self.m.switches_doc()['switches']])
+        Path(self.tmp.name, 'switches.json').write_text(json.dumps({'crypto-wallets': False, 'other': True}))
+        self.assertNotIn('crypto-wallets', [x['id'] for x in self.m.switches_doc()['switches']])
+        self.m._sw_forget_retired()
+        self.assertEqual(json.loads((Path(self.tmp.name) / 'switches.json').read_text()), {'other': True})
 
     def test_address_checked_and_name_defaults(self):
-        self.switch()
         for bad in ('0x123', 'hello', '0x' + 'g' * 40):
             with self.assertRaises(self.m.Problem):
                 self.m.manual_save({'kind': 'evm', 'address': bad})
@@ -95,7 +89,6 @@ class WalletTests(unittest.TestCase):
         self.assertEqual(r['total'], 4260.0)
 
     def test_values_every_network_and_counts_in_net_worth(self):
-        self.switch()
         self.m.manual_save({'name': 'Hot wallet', 'kind': 'evm', 'address': ADDR})
         w = self.wallet()
         self.assertEqual(w['balance'], 4260.0)   # 2 ETH at 2000 + 150 USDC + 10 LINK found by Blockscout + 40 Linea USDC (stablecoin at ~1 with no price)
@@ -111,7 +104,6 @@ class WalletTests(unittest.TestCase):
         self.assertIn('ETH on Ethereum', ov['detail'])
 
     def test_failed_network_keeps_last_good_value(self):
-        self.switch()
         mid = self.m.manual_save({'name': 'w', 'kind': 'evm', 'address': ADDR})['id']
         self.fake.down = {'rpc.linea.build', 'linea-rpc.publicnode.com', 'linea.drpc.org'}
         self.fake.balances['ethereum-rpc.publicnode.com'][None] = 3 * 10 ** 18
@@ -125,14 +117,12 @@ class WalletTests(unittest.TestCase):
         self.assertIn('not read this time', self.m.wallet_detail(w))
 
     def test_price_lookup_down_keeps_last_price(self):
-        self.switch()
         mid = self.m.manual_save({'name': 'w', 'kind': 'evm', 'address': ADDR})['id']
         self.fake.down = {'coins.llama.fi'}
         self.m.wallet_refresh(mid)
         self.assertEqual(self.wallet()['balance'], 4260.0)
 
     def test_dollar_account_converts_and_back(self):
-        self.switch()
         mid = self.m.manual_save({'name': 'Crypto', 'kind': 'usd', 'amount': 900})['id']
         self.m.manual_save({'id': mid, 'name': 'Crypto', 'kind': 'evm', 'address': ADDR})
         rows = self.m.manual_accounts(self.m.db())
@@ -142,7 +132,6 @@ class WalletTests(unittest.TestCase):
         self.m.manual_delete(mid)
 
     def test_scheduled_refresh_and_mcp(self):
-        self.switch()
         out = self.m.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                           'params': {'name': 'money_manual_account', 'arguments': {'kind': 'evm', 'address': ADDR}}})
         self.assertFalse(out['result']['isError'])

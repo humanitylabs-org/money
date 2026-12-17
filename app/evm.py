@@ -1,4 +1,4 @@
-"""Live balances of a public EVM wallet address across the common networks (issue #57, switch crypto-wallets).
+"""Live balances of a public EVM wallet address across the common networks (issue #57, on for everyone).
 
 Keyless: public JSON-RPC (eth_getBalance + ERC-20 balanceOf on a built-in token list, the dependable path), Blockscout
 token lists where a host answers (discovery, a bonus), DefiLlama for USD prices. Only a public address is ever used.
