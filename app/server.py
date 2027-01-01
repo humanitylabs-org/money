@@ -27,7 +27,7 @@ DATA = Path(os.environ.get('DATA_DIR', ROOT / '.data'))
 APP_ID = 'finances'
 # The app was Money (id money, at /money/) until 0.16.10 (money#28): old links and bookmarks still land here.
 OLD_IDS = ('money',)
-VERSION = '0.16.21'
+VERSION = '0.16.22'
 PREFIX = '/' + APP_ID
 PORT = os.environ.get('PORT', '8809')
 SYNC_MINUTES = float(os.environ.get('MONEY_SYNC_MINUTES', '30'))
@@ -3097,7 +3097,7 @@ TOOLS = [
                      'ids': {'type': 'array', 'items': {'type': 'integer'}}}, 'required': ['action'], 'additionalProperties': False}},
     {'name': 'money_overview', 'description': "Finances app overview: which bank connection it reads (SimpleFIN by default), attention (banks that stopped updating or need reconnecting, or Finances unable to refresh; tell the owner first), its accounts with balances, manual accounts (e.g. Bitcoin cold storage), imported history, how many transactions still need review, categories and auto-category rules, last sync.",
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}, 'annotations': {'readOnlyHint': True}},
-    {'name': 'money_transactions', 'description': "Search transactions with the owner's categories, merchant names, notes and reviewed state applied. Filters: from/to (YYYY-MM-DD), account (id, last digits or name), search, category, reviewed (true/false), min_amount/max_amount, direction (out = money out, in = money in), kind (transfer = only rows whose category kind is transfer, the ones money out/in leave out and summary.transfers_out/transfers_in total; each row says transfer true/false), origin (bank = live connection, import = imported history, local = added by hand or from a bank file the owner imported), min_abs (size at least, in or out), sort (newest default, oldest, largest = biggest amounts first in or out, smallest, merchant/account/category A-Z or *_desc Z-A, spend = costs the most first, income = biggest money in first), limit (default 200). Each row says its origin. Negative = money out.",
+    {'name': 'money_transactions', 'description': "Each transaction has a `link` that opens it in Finances: when you mention one to the owner, give it as a Markdown link, copied exactly. Search transactions with the owner's categories, merchant names, notes and reviewed state applied. Filters: from/to (YYYY-MM-DD), account (id, last digits or name), search, category, reviewed (true/false), min_amount/max_amount, direction (out = money out, in = money in), kind (transfer = only rows whose category kind is transfer, the ones money out/in leave out and summary.transfers_out/transfers_in total; each row says transfer true/false), origin (bank = live connection, import = imported history, local = added by hand or from a bank file the owner imported), min_abs (size at least, in or out), sort (newest default, oldest, largest = biggest amounts first in or out, smallest, merchant/account/category A-Z or *_desc Z-A, spend = costs the most first, income = biggest money in first), limit (default 200). Each row says its origin. Negative = money out.",
      'inputSchema': {'type': 'object', 'properties': {'from': {'type': 'string'}, 'to': {'type': 'string'}, 'account': {'type': 'string'}, 'search': {'type': 'string'}, 'category': {'type': 'string'},
                      'reviewed': {'type': 'boolean'}, 'min_amount': {'type': 'number'}, 'max_amount': {'type': 'number'}, 'limit': {'type': 'integer'},
                      'direction': {'type': 'string', 'enum': ['out', 'in']}, 'kind': {'type': 'string', 'enum': ['transfer']}, 'min_abs': {'type': 'number'}, 'origin': {'type': 'string', 'enum': ['bank', 'import', 'local']},
@@ -3150,6 +3150,16 @@ def _tools():
     return out
 
 
+def add_links(value):
+    """An answer with a `link` on each transaction it names: it opens that one inside Wizard (wizard-os#2017,
+    wizard-os spec/ITEM_LINKS.md; web/app.js openFromLink)."""
+    def one(t):
+        place = '#tx=' + quote(t['source'], safe='') + ':' + quote(str(t['id']), safe='')
+        return {**t, 'link': f'/wizard-os-home/?open={APP_ID}&page=' + quote(place, safe='')}
+    return {**value, **({'transactions': [one(t) for t in value['transactions']]} if 'transactions' in value else {}),
+            **({'transaction': one(value['transaction'])} if 'transaction' in value else {})}
+
+
 def rpc(msg):
     if not isinstance(msg, dict):
         return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Expected a JSON-RPC object.'}}
@@ -3171,6 +3181,8 @@ def rpc(msg):
             if not fn:
                 return {'jsonrpc': '2.0', 'id': i, 'error': {'code': -32602, 'message': 'Unknown tool.'}}
             v = fn()
+            if n in ('money_transactions', 'money_add_transaction'):
+                v = add_links(v)
             r = {'content': [{'type': 'text', 'text': json.dumps(v, ensure_ascii=False)}], 'structuredContent': v, 'isError': False}
         elif m == 'ping':
             r = {}
