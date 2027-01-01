@@ -766,7 +766,7 @@ function renderAccounts() {
   const wallets = ov.manual.filter((m) => m.origin === 'wallet'), typed = ov.manual.filter((m) => m.origin !== 'wallet');
   el('wallet-sec').hidden = !wallets.length;
   el('wallets').replaceChildren(ownList(wallets));
-  el('manual').replaceChildren(typed.length ? ownList(typed) : h('p', 'mn-small mn-pad', 'For things no bank connection can see, like a cold-storage Bitcoin wallet.'));
+  el('typed').replaceChildren(typed.length ? ownList(typed) : h('p', 'mn-small mn-pad', 'For things no bank connection can see, like a cold-storage Bitcoin wallet.'));
   const hs = el('hist-sec'); hs.replaceChildren();
   if (ov.hidden_accounts?.length) {
     hs.append(h('h3', 'mn-sec', 'Left out of Finances'));

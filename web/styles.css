@@ -406,7 +406,7 @@ section[data-panel] { animation: mnIn .18s ease-out; }
 .mn-btc { font-size: 17px; }
 
 /* Accounts */
-#accts, #manual { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; align-items: start; }
+#accts, #typed, #wallets { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; align-items: start; }
 .mn-bank { margin: 0; padding: 0; border-radius: 18px; overflow: hidden; }
 .mn-bank-h { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--solid-2); }
 .mn-bank-h .mn-row-n b { font-size: 15.5px; }
@@ -429,7 +429,7 @@ section[data-panel] { animation: mnIn .18s ease-out; }
   .mn-donut-w { width: 150px; flex: none; }
   .mn-donut-c b { font-size: 16px; }
   .mn-legend li:nth-child(n+6) { display: none; }
-  #accts, #manual { grid-template-columns: 1fr; }
+  #accts, #typed, #wallets { grid-template-columns: 1fr; }
   .mn-nw > b { font-size: 30px; }
   .mn-nwamt { width: 104px; }
   .mn-month b { min-width: 140px; font-size: 16.5px; }
@@ -641,7 +641,7 @@ html.wz-hosted .mn-tabs { padding: 3px 6px; }
 /* Accounts: more, narrower bank columns as the window widens */
 #accts { columns: 300px; column-gap: 8px; }
 #accts > .mn-bank { margin-bottom: 8px; }
-#manual { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+#typed, #wallets { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
 .mn-bank { border-radius: var(--mn-r); }
 .mn-bank-h { gap: 10px; padding: 8px 12px; }
 .mn-bank-h .mn-row-n b { font-size: var(--mn-t-md); }
@@ -700,7 +700,7 @@ html.wz-hosted .mn-tabs { padding: 3px 6px; }
   .mn-month b { min-width: 130px; font-size: var(--mn-t-lg); }
   .mn-cat { gap: 8px; padding: 6px 4px; }
   #accts { columns: 1; }
-  #manual { grid-template-columns: 1fr; }
+  #typed, #wallets { grid-template-columns: 1fr; }
 }
 
 /* Narrow window (phone): two-line transaction rows, one-line strip of sort/filter chips */
