@@ -1538,23 +1538,26 @@ def wallet_transfers(force=False):
                     if force or not st or _transfers_unfinished(st):
                         todo.append((w, ch, st, force or not st))
             todo.sort(key=lambda job: job[2] is not None)   # a wallet just added comes before older backfills
+            todo = [[job for job in todo if job[1] is ch] for ch in _evm.CHAINS]   # one wallet at a time per network, or its nodes refuse
+            todo = [jobs for jobs in todo if jobs]
         finally:
             c.close()
-        due = len(todo)
+        due = sum(map(len, todo))
         if not due:
             return 0
 
         def worker():
             while True:
-                with jobs:
+                with taking:
                     if not todo:
                         return
-                    job = todo.pop(0)
-                try:
-                    _transfers_network(*job)
-                except Exception as e:  # noqa: BLE001 - one network's surprise never stops the others
-                    _transfers_save(job[0], job[1]['id'], dict(job[2] or {}, error=type(e).__name__, moved=False))
-        jobs = threading.Lock()
+                    jobs = todo.pop(0)
+                for job in jobs:
+                    try:
+                        _transfers_network(*job)
+                    except Exception as e:  # noqa: BLE001 - one network's surprise never stops the others
+                        _transfers_save(job[0], job[1]['id'], dict(job[2] or {}, error=type(e).__name__, moved=False))
+        taking = threading.Lock()
         ts = [threading.Thread(target=worker, daemon=True) for _ in range(_evm.WORKERS)]   # the container allows 64 processes
         for t in ts:
             t.start()

@@ -6,6 +6,7 @@ limit how many blocks one request may span and how far back they look, so every 
 caller keeps the blocks still unread. Only a public address is ever used.
 """
 import json
+import time
 from urllib.parse import quote
 
 import evm
@@ -128,6 +129,8 @@ def read_logs(ch, addr, lo, hi):
     """Transfer logs of addr in the newest part of blocks lo..hi that one request can cover -> (first block read, logs)."""
     last = 'no RPC answered'
     for shrink in (1, 10):   # a busy wallet can pass an RPC's result limit: try once more with smaller windows
+        if shrink > 1 and '429' in last:
+            time.sleep(3)   # asked too fast: give it a moment
         for url, span, many in NET[ch['id']]['logs']:
             span, many = max(1, span // shrink), many if shrink == 1 else 1
             calls, top = [('eth_blockNumber', [])], hi
