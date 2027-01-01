@@ -55,7 +55,12 @@ function paintOverview(data) {
   renderAccounts();
   renderLocal();
   clearTimeout(poll);
-  if (ov.syncing) poll = setTimeout(() => refresh(), 4000);
+  const reading = ov.manual.some((m) => m.reading);
+  if (ov.syncing || (btcReading && !reading)) poll = setTimeout(() => refresh(), ov.syncing ? 4000 : 0);
+  else if (reading) poll = setTimeout(() => loadOverview().catch(() => {}), 4000);
+  btcReading = reading;
+  const open = el('msheet').open && mcur?.kind === 'btcwallet' && ov.manual.find((m) => m.id === mcur.id);
+  if (open) { mcur = open; if (mkind === 'btcwallet') paintWallet(open); }
   if (tab === 'review') renderFilterChips();
 }
 
@@ -82,7 +87,7 @@ const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['largest
 const SIZES = [['', 'Any size'], ['50', '$50+'], ['100', '$100+'], ['500', '$500+'], ['1000', '$1,000+']];
 function groups() {
   const cats = ['Uncategorized', ...(ov?.categories || [])];
-  const wallets = ov?.wallet_transactions ? ov.manual.filter((m) => m.kind === 'evm') : [];
+  const wallets = (ov?.manual || []).filter((m) => (m.kind === 'evm' && ov.wallet_transactions) || (m.kind === 'btcwallet' && ov.bitcoin_wallet));
   const accts = [...(ov?.accounts || []), ...(ov?.local_accounts || []), ...wallets].map((a) => [a.id, a.name]);
   const g = [
     ['show', 'Show', [['todo', 'To review'], ['all', 'Everything']]],
@@ -393,8 +398,9 @@ function paintChain(t) {
   if (!w) return;
   const add = (k, v) => { const dd = h('dd'); dd.append(v); box.append(h('dt', '', k), dd); };
   add('Amount', `${(+w.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} ${w.token} on ${w.network}`);
-  add(t.amount > 0 ? 'From' : 'To', w.address);
+  if (w.address) add(t.amount > 0 ? 'From' : 'To', w.address);
   if (w.fee) add('Network fee', w.fee < 0.01 ? 'under $0.01' : `${money(w.fee)}, included`);
+  if (!w.link) { add('Transaction', w.hash); return; }   // Bitcoin: no website is told which payment is his
   const a = h('a', '', `${w.hash.slice(0, 10)}…${w.hash.slice(-6)} on ${new URL(w.link).hostname} ↗`);
   a.href = w.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
   add('Transaction', a);
@@ -625,7 +631,7 @@ let nwRange = 'ytd', nwData = null;
 const TAG = { bank: 'bank', manual: 'manual', wallet: 'wallet', import: 'import' };
 async function loadNetWorth() { await get('api/networth', paintNetWorth); }
 function acctIcon(a) {
-  if (a.origin === 'wallet') return h('span', 'mn-av mn-btc', 'Ξ');
+  if (a.origin === 'wallet') return h('span', 'mn-av mn-btc', a.kind === 'btcwallet' ? '₿' : 'Ξ');
   if (a.origin === 'manual') { const e = h('span', 'mn-av mn-btc', a.detail && /BTC/.test(a.detail) ? '₿' : '$'); if (!(a.detail && /BTC/.test(a.detail))) e.style.setProperty('--c', POS); return e; }
   return card({ institution: a.institution, account_name: a.name, last_four: a.last_four });
 }
@@ -757,7 +763,7 @@ function renderAccounts() {
     for (const m of list) {
       const li = h('li', 'mn-tap'); li.tabIndex = 0; li.onclick = () => openManual(m);
       const n = h('span', 'mn-row-n');
-      const sub = m.kind === 'evm' ? walletSub(m) : m.kind === 'btc' ? `${(+m.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC` + (m.btc_price ? ` at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : ' · price unavailable') : 'Dollars';
+      const sub = m.kind === 'evm' ? walletSub(m) : m.kind === 'btcwallet' ? btcSub(m) : m.kind === 'btc' ? `${(+m.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC` + (m.btc_price ? ` at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : ' · price unavailable') : 'Dollars';
       n.append(h('b', '', m.name), h('small', '', sub + ' · updated ' + day(String(m.updated).slice(0, 10))));
       li.append(n, h('span', 'mn-amt pos', m.balance == null ? '—' : money(m.balance))); ul.append(li);
     }
@@ -832,7 +838,34 @@ el('actual-forget').onclick = async () => {
   try { ov = await api('api/actual/simplefin/forget', {}); say('Bank sync is back on the SimpleFIN app.', 'note'); refresh(); } catch (e) { say(e.message, 'error'); }
 };
 /* ---------- manual accounts ---------- */
-let mcur = null, mkind = 'btc';
+let mcur = null, mkind = 'btc', mvia = 'tor', btcReading = false;
+const btcAmount = (v) => `${(+v).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC`;
+/* switch finances:bitcoin-wallet (money#66): a live Bitcoin wallet in one line, and in its sheet */
+function btcState(m) {
+  return m.off ? 'live reading is switched off' : m.reading ? `reading${m.looked ? `, ${m.looked} address${m.looked === 1 ? '' : 'es'} checked` : ''}…` : m.stale ? 'last known balance' : null;
+}
+const btcSub = (m) => [m.amount == null ? 'Bitcoin wallet' : btcAmount(m.amount), m.key_type === 'address' ? 'one address' : `${m.key_type} ${m.fingerprint}`, btcState(m)].filter(Boolean).join(' · ');
+function paintBtc(box, m) {
+  const card = h('div', 'mn-bank'), ul = h('ul', 'mn-accts'), li = h('li'), n = h('span', 'mn-row-n');
+  n.append(h('b', '', m.amount == null ? 'Not read yet' : btcAmount(m.amount)), h('small', '', m.btc_price ? `at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : 'price unavailable'));
+  li.append(n, h('span', 'mn-amt pos', m.balance == null ? '—' : money(m.balance))); ul.append(li); card.append(ul); box.append(card);
+  const one = m.key_type === 'address', used = m.addresses;
+  const line = (t, cls) => box.append(h('p', 'mn-small' + (cls || ''), t));
+  if (m.reading) line(`Reading it ${m.via === 'Tor' ? 'through Tor, one address at a time. This takes a few minutes' : 'from your own server'}${m.looked ? ` (${m.looked} checked so far)` : ''}. You can close this.`);
+  else if (m.off) line('Live reading is switched off, so this is the last known balance.');
+  else if (m.error) line(`Not up to date: ${m.error}. ${m.amount == null ? 'Nothing read yet' : 'This is the last good balance'}; trying again within half an hour.`, ' mn-actual-err');
+  if (m.as_of) line(`As of ${new Date(m.as_of).toLocaleString()}${one || used == null ? '' : ` · ${used} address${used === 1 ? '' : 'es'} used`}`);
+  line(one ? 'One public address. Change from payments moves to new addresses, so the extended key is the accurate option.' : `Key saved on this Wizard: ${m.key_type} ${m.fingerprint}. It is never shown again.`);
+  if (m.as_of) line(`${m.transfers.count} transaction${m.transfers.count === 1 ? '' : 's'} from this wallet.`);
+}
+function setVia(v) {
+  mvia = v; el('m-server').hidden = v !== 'own';
+  el('m-via').querySelectorAll('.mn-chip').forEach((b) => { b.classList.toggle('on', b.dataset.via === v); b.setAttribute('aria-pressed', b.dataset.via === v ? 'true' : 'false'); });
+  if (mkind === 'btcwallet') el('m-hint').textContent = 'Never paste a seed phrase or private key. ' + (v === 'own'
+    ? 'Finances asks only the server you enter here about this wallet.'
+    : 'Finances asks mempool.space, mempool.emzy.de or blockstream.info about its addresses, one by one through Tor, so they can\'t see who is asking.');
+}
+el('m-via').querySelectorAll('.mn-chip').forEach((b) => b.onclick = () => setVia(b.dataset.via));
 const shortAddr = (a) => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';
 function walletSub(m) {
   const nets = m.networks?.length || 0;
@@ -840,20 +873,24 @@ function walletSub(m) {
 }
 function setKind(k) {
   mkind = k; el('m-kind').querySelectorAll('.mn-chip').forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
-  el('m-title').textContent = mcur ? mcur.name : k === 'evm' ? 'New crypto wallet' : 'New manual account';
+  const live = k === 'btcwallet';
+  el('m-title').textContent = mcur ? mcur.name : k === 'evm' ? 'New crypto wallet' : live ? 'New live Bitcoin wallet' : 'New manual account';
   el('m-amount-lab').textContent = k === 'btc' ? 'Amount in BTC' : 'Balance in dollars';
   el('m-amount').placeholder = k === 'btc' ? '0.25' : '1000';
-  el('m-amount-box').hidden = k === 'evm'; el('m-addr-box').hidden = k !== 'evm';
+  el('m-amount-box').hidden = k === 'evm' || live; el('m-addr-box').hidden = k !== 'evm'; el('m-key-box').hidden = !live;
+  el('m-key').placeholder = mcur?.kind === 'btcwallet' ? 'Saved. Paste another key only to replace it.' : 'xpub…, ypub…, zpub…, a descriptor or one address';
   el('m-hint').hidden = k === 'usd';
   el('m-hint').textContent = k === 'evm'
     ? 'Paste the public 0x address only, never a seed phrase or private key. Finances reads its coins and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain on every sync.'
     : 'Valued at the live Bitcoin price. Never type a seed phrase or private key here.';
+  if (live) setVia(mvia);
   el('m-name').placeholder = k === 'evm' ? 'Optional: Wallet 0x1234…abcd' : 'e.g. Cold storage';
-  paintWallet(k === 'evm' && mcur?.kind === 'evm' ? mcur : null);
+  paintWallet((k === 'evm' || live) && mcur?.kind === k ? mcur : null);
 }
 function paintWallet(m) {
   const box = el('m-wallet'); box.replaceChildren(); box.hidden = !m; el('m-refresh').hidden = !m;
   if (!m) return;
+  if (m.kind === 'btcwallet') { el('m-refresh').hidden = m.off || m.reading; paintBtc(box, m); return; }
   const rows = m.breakdown || [];
   const ul = h('ul', 'mn-accts');
   for (const b of rows) {
@@ -874,8 +911,10 @@ function paintWallet(m) {
 }
 function openManual(m) {
   mcur = m || null;
-  el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
+  el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' && m.kind !== 'btcwallet' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
   el('m-addr').value = m?.address || '';
+  el('m-key').value = ''; el('m-server').value = m?.server || ''; mvia = m?.server ? 'own' : 'tor';
+  el('m-kind-btcwallet').hidden = !ov?.bitcoin_wallet && m?.kind !== 'btcwallet';
   setKind(m ? m.kind : 'btc'); el('m-del').hidden = !m; openDlg(el('msheet'));
 }
 const closeManual = () => closeDlg(el('msheet'));
@@ -886,9 +925,14 @@ el('m-close').onclick = closeManual;
 el('m-save').onclick = async () => {
   try {
     const body = { id: mcur?.id, name: el('m-name').value, kind: mkind, note: el('m-note').value };
-    if (mkind === 'evm') { body.address = el('m-addr').value.trim(); say('Reading the wallet on every network…', 'note'); } else body.amount = el('m-amount').value.replace(/,/g, '');
+    if (mkind === 'evm') { body.address = el('m-addr').value.trim(); say('Reading the wallet on every network…', 'note'); }
+    else if (mkind === 'btcwallet') {
+      body.key = el('m-key').value.trim(); body.server = mvia === 'own' ? el('m-server').value.trim() : '';
+      if (mvia === 'own' && !body.server) { say("Type your server's address, or pick Through Tor.", 'error'); return; }
+    } else body.amount = el('m-amount').value.replace(/,/g, '');
     const r = await api('api/manual', body);
-    closeManual(); say(r.failed?.length ? `Saved. Not read this time: ${r.failed.join(', ')}.` : 'Saved.', 'note'); refresh();
+    el('m-key').value = '';
+    closeManual(); say(r.reading ? 'Saved. Reading the wallet now; its balance shows here when it is done.' : r.failed?.length ? `Saved. Not read this time: ${r.failed.join(', ')}.` : 'Saved.', 'note'); refresh();
   } catch (e) { say(e.message, 'error'); }
 };
 el('m-refresh').onclick = async () => {
@@ -896,7 +940,7 @@ el('m-refresh').onclick = async () => {
   const b = el('m-refresh'); b.disabled = true; b.textContent = 'Reading…';
   try {
     const r = await api(`api/manual/${mcur.id}/refresh`, {});
-    say(r.failed?.length ? `Updated. Not read this time: ${r.failed.join(', ')}.` : 'Updated.', 'note');
+    say(r.reading ? 'Reading the wallet now.' : r.failed?.length ? `Updated. Not read this time: ${r.failed.join(', ')}.` : 'Updated.', 'note');
     await refresh(); const m = ov.manual.find((x) => x.id === mcur?.id); if (m) { mcur = m; paintWallet(m); }
   } catch (e) { say(e.message, 'error'); } finally { b.disabled = false; b.textContent = 'Refresh'; }
 };

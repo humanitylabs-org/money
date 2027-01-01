@@ -22,6 +22,8 @@ services:
       WIZARD_TRUSTED_ORIGINS: ${WIZARD_TRUSTED_ORIGINS:-}
       # Actual Budget, bundled below (money#38).
       MONEY_ACTUAL_URL: http://finances-actual:5006
+      # Tor, bundled below (money#66): the only way a live Bitcoin wallet's addresses reach a public server.
+      MONEY_TOR: finances-tor:9050
     working_dir: /app
     volumes:
     - ${APP_SOURCE_DIR}:/app:ro
@@ -52,6 +54,39 @@ services:
       ACTUAL_USER_FILES: /data/actual-files
     volumes:
     - ${APP_DATA_DIR}/data:/data
+  # Stock Tor client (official alpine package, pinned). No port and no data: only Finances reaches it, on this app's own
+  # network. It starts asleep and sends nothing until a live Bitcoin wallet is read (switch bitcoin-wallet, off by
+  # default), and sleeps again half an hour later. The image's own health check calls a website through Tor every
+  # minute, so it is off.
+  finances-tor:
+    image: osminogin/tor-simple:0.4.9.18@sha256:66ef601cad46f8058aaf5f5ce99844bf3ac02754696d283a71cb3e3b7caaad3d
+    pids_limit: 32
+    user: 1000:1000
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    mem_limit: 128m
+    read_only: true
+    tmpfs:
+    - /tmp
+    healthcheck:
+      disable: true
+    command:
+    - tor
+    - -f
+    - /tmp/torrc
+    - --ignore-missing-torrc
+    - --DataDirectory
+    - /tmp/tor
+    - --SocksPort
+    - 0.0.0.0:9050
+    - --DormantOnFirstStartup
+    - '1'
+    - --DormantClientTimeout
+    - 30 minutes
+    - --Log
+    - notice stdout
 x-runtipi:
   schema_version: 2
   overrides: []

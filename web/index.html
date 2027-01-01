@@ -175,6 +175,7 @@
         <button type="button" class="mn-chip on" data-kind="btc">Bitcoin</button>
         <button type="button" class="mn-chip" data-kind="usd">Dollars</button>
         <button type="button" class="mn-chip" data-kind="evm" id="m-kind-evm">Crypto wallet</button>
+        <button type="button" class="mn-chip" data-kind="btcwallet" id="m-kind-btcwallet" hidden>Live Bitcoin wallet</button>
       </div>
       <div id="m-amount-box">
         <label class="mn-lab" for="m-amount" id="m-amount-lab">Amount in BTC</label>
@@ -183,6 +184,16 @@
       <div id="m-addr-box" hidden>
         <label class="mn-lab" for="m-addr">Wallet address</label>
         <input id="m-addr" class="wz-input" placeholder="0x…" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="42">
+      </div>
+      <div id="m-key-box" hidden>
+        <label class="mn-lab" for="m-key">Watch-only key</label>
+        <textarea id="m-key" class="wz-input" rows="3" placeholder="xpub…, ypub…, zpub…, a descriptor or one address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8000"></textarea>
+        <label class="mn-lab">Look it up</label>
+        <div class="mn-chips" id="m-via" role="group" aria-label="How to look it up">
+          <button type="button" class="mn-chip on" data-via="tor" aria-pressed="true">Through Tor</button>
+          <button type="button" class="mn-chip" data-via="own" aria-pressed="false">My own server</button>
+        </div>
+        <input id="m-server" class="wz-input" aria-label="Your server's address" placeholder="http://… (Esplora) or tcp://…:50001 (Electrum)" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300" hidden>
       </div>
       <p class="mn-small" id="m-hint">Valued at the live Bitcoin price. Never type a seed phrase or private key here.</p>
       <div id="m-wallet" hidden></div>
