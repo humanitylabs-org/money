@@ -107,7 +107,7 @@ html.wz-hosted .mn-tabs button { min-height: 44px; gap: 1px; }
 .mn-sheet-top .mn-amt { font-size: 19px; }
 .mn-lab { margin-top: 6px; font-size: 12.5px; font-weight: 700; color: var(--ink-3); }
 .mn-dlg .wz-input { background: var(--solid-2); }
-#m-amount-box, #m-addr-box { display: contents; }   /* crypto wallets (#57): swap the amount field for the address */
+#m-amount-box, #m-addr-box, #m-key-box { display: contents; }   /* crypto wallets (#57): swap the amount field for the address */
 #m-wallet { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 #m-wallet p { margin: 0; }
 .mn-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -810,3 +810,6 @@ html[data-color-scheme="light"] { --pos: color-mix(in oklch, var(--wz-success, v
 .mn-chain dt { color: var(--ink-3); }
 .mn-chain dd { margin: 0; overflow-wrap: anywhere; }
 .mn-chain a { color: var(--accent); }
+
+/* switch finances:bitcoin-wallet (money#66): the key field shows a whole key, not one line of it */
+.mn-dlg textarea.wz-input { height: auto; min-height: 78px; padding-block: 10px; resize: none; line-height: 1.35; overflow-wrap: anywhere; }
