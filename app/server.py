@@ -2034,7 +2034,7 @@ def networth():
                          'balance': a['balance'], 'as_of': a['balance_at'] or hist.get('at')})
         for m in manual_accounts(c):
             if m['balance'] is not None:
-                rows.append({'name': m['name'], 'institution': m['origin_name'], 'origin': m['origin'], 'origin_name': m['origin_name'], 'balance': m['balance'], 'as_of': m['updated'],
+                rows.append({'name': m['name'], 'institution': m['origin_name'], 'origin': m['origin'], 'origin_name': m['origin_name'], 'balance': m['balance'], 'as_of': m['as_of'] if m['kind'] == 'btcwallet' else m['updated'],
                              'detail': f"{m['amount']:g} BTC" if m['kind'] == 'btc' else _live_detail(m),
                              **({'kind': 'btcwallet'} if m['kind'] == 'btcwallet' else {}),
                              **({'kind': 'evm', 'breakdown': m['breakdown'], 'failed': m['failed']} if m['kind'] == 'evm' else {})})

@@ -855,7 +855,7 @@ function paintBtc(box, m) {
   li.append(n, h('span', 'mn-amt pos', m.balance == null ? '—' : money(m.balance))); ul.append(li); card.append(ul); box.append(card);
   const one = m.key_type === 'address', used = m.addresses;
   const line = (t, cls) => box.append(h('p', 'mn-small' + (cls || ''), t));
-  if (m.reading) line(`Reading it ${m.via === 'Tor' ? 'through Tor, one address at a time. This takes a few minutes' : 'from your own server'}${m.looked ? ` (${m.looked} checked so far)` : ''}. You can close this.`);
+  if (m.reading) line(`Reading it ${m.via === 'Tor' ? 'through Tor, spread out so its addresses don\'t arrive together. This takes a few minutes' : 'from your own server'}${m.looked ? ` (${m.looked} checked so far)` : ''}. You can close this.`);
   else if (m.off) line('Live reading is switched off, so this is the last known balance.');
   else if (m.error) line(`Not up to date: ${m.error}. ${m.amount == null ? 'Nothing read yet' : 'This is the last good balance'}; trying again within half an hour.`, ' mn-actual-err');
   if (m.as_of) line(`As of ${new Date(m.as_of).toLocaleString()}${one || used == null ? '' : ` · ${used} address${used === 1 ? '' : 'es'} used`}`);
@@ -870,7 +870,7 @@ function setVia(v) {
   el('m-via').querySelectorAll('.mn-chip').forEach((b) => { b.classList.toggle('on', b.dataset.via === v); b.setAttribute('aria-pressed', b.dataset.via === v ? 'true' : 'false'); });
   if (mkind === 'btcwallet') el('m-hint').textContent = 'Never paste a seed phrase or private key. ' + (v === 'own'
     ? 'Finances asks only the server you enter here about this wallet.'
-    : 'Finances asks mempool.space, mempool.emzy.de or blockstream.info about its addresses, one by one through Tor, so they can\'t see who is asking.');
+    : 'Finances asks mempool.space, mempool.emzy.de or blockstream.info about its addresses, one by one through Tor, so they can\'t see who is asking.') + ' One public address works too, but change from payments moves to new addresses, so the extended key is the accurate option.';
 }
 el('m-via').querySelectorAll('.mn-chip').forEach((b) => b.onclick = () => setVia(b.dataset.via));
 const shortAddr = (a) => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';

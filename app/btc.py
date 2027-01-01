@@ -20,8 +20,8 @@ import time
 from urllib.parse import urlsplit
 
 GAP = 20             # unused addresses in a row that end a chain (the wallets' standard)
-TOR_WORKERS = 4      # addresses looked up at once, each on its own Tor circuit
-TOR_PAUSE = (0.3, 2.0)   # seconds, picked at random before each look-up
+TOR_WORKERS = 2      # addresses looked up at once, each on its own Tor circuit
+TOR_PAUSE = (1, 5)   # seconds, picked at random before each look-up
 TIMEOUT = 30         # seconds without an answer; a stuck Tor circuit is given up and another one tried
 MAX_ANSWER = 16 << 20
 MAX_PAGES = 40       # of 25 payments per address and read
@@ -54,7 +54,6 @@ class Stopped(Exception):
 # ---------------- curve and keys (public data only, so nothing here needs to be constant-time) ----------------
 
 _P = 2 ** 256 - 2 ** 32 - 977
-_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 _G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
       0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
 
@@ -198,10 +197,6 @@ def script_of(addr):
     if raw and len(raw) == 21 and raw[0] in (0, 5):
         return b'\x76\xa9\x14' + raw[1:] + b'\x88\xac' if raw[0] == 0 else b'\xa9\x14' + raw[1:] + b'\x87'
     return None
-
-
-def short(addr):
-    return addr[:8] + '…' + addr[-4:]
 
 
 # ---------------- what he pasted -> branches of addresses ----------------
@@ -514,6 +509,7 @@ def _http(sock, host, path):
 
 class Esplora:
     """Esplora's HTTP API: the public onion servers through Tor, or his own server."""
+    lists_can_lag = True
 
     def __init__(self, tor, srv=None, pins=None):
         self.tor, self.srv, self.pins, self.base = tor, srv, pins, None
@@ -548,8 +544,8 @@ class Esplora:
         srv = self.srv
         # mempool and blockstream's site have the API under /api, a bare electrs at the root: see which one answers
         for base in ([srv['path'] + '/api', srv['path']] if self.base is None else [self.base]):
-            status, body = _http(_own(srv, self.tor, self.pins), srv['host'] if srv['port'] in (80, 443) else f"{srv['host']}:{srv['port']}",
-                                 base + ('/blocks/tip/height' if self.base is None else path))
+            host = f"[{srv['host']}]" if ':' in srv['host'] else srv['host']
+            status, body = _http(_own(srv, self.tor, self.pins), f"{host}:{srv['port']}", base + ('/blocks/tip/height' if self.base is None else path))
             if self.base is None:
                 if status == 200 and body.strip().isdigit():
                     self.base = base
@@ -625,7 +621,7 @@ def parse_tx(raw):
 
 class Electrum:
     """His own Electrum server (electrs, ElectrumX, Fulcrum): JSON lines over one connection."""
-    workers, pause = 1, (0, 0)
+    workers, pause, lists_can_lag = 1, (0, 0), False
 
     def __init__(self, tor, srv, pins):
         self.srv, self.n, self.history, self.txs, self.times = srv, 0, {}, {}, {}
@@ -801,15 +797,22 @@ def scan(wallet, src, since, before=None, known=(), go=lambda: True, tell=lambda
     seen = {a: s[1:] for a, s in stats.items() if any(s[1:])}
     # unconfirmed payments can be replaced without the count changing, so those addresses are always read again
     fresh = [(a, scripts[a]) for a, s in seen.items() if s != before.get(a) or s[1]]
-    found = {}
+    found, late = {}, []
 
     def read(job):
-        for t in src.payments(*job, since, known):
-            found[t['txid']] = t
+        got = src.payments(*job, since, known)
+        found.update({t['txid']: t for t in got})
+        # a server that lags behind the one that counted can miss the newest payment: then look at this address again next time
+        addr, had = job[0], before.get(job[0])
+        settled = {t['txid'] for t in got if t['height']}
+        if src.lists_can_lag and (len(settled - set(known)) < seen[addr][0] - had[0] if had else seen[addr][0] and not settled):
+            late.append(addr)
     _pool(src, fresh, read, go)
+    for addr in late:
+        del seen[addr]
     own, out = set(scripts.values()), []
     for t in found.values():
         p = payment(t, own)
         if p and (not t['height'] or t['ts'] >= since):
             out.append(dict(p, txid=t['txid'], height=t['height'], ts=t['ts']))
-    return {'sats': sum(s[0] for s in stats.values()), 'addresses': len(seen), 'looked': len(stats), 'seen': seen, 'payments': out}
+    return {'sats': sum(s[0] for s in stats.values()), 'addresses': len(seen) + len(late), 'looked': len(stats), 'seen': seen, 'payments': out}

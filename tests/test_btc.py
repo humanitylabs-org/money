@@ -1,5 +1,6 @@
 """Live Bitcoin wallet (#66, switch bitcoin-wallet), against a fake chain served the two real ways: Esplora's HTTP API
 behind a SOCKS proxy that stands in for Tor, and an Electrum server."""
+import calendar
 import contextlib
 import hashlib
 import io
@@ -19,6 +20,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from test_alerts import load
 
@@ -237,7 +239,7 @@ class BtcWalletTests(unittest.TestCase):
         self.addCleanup(setattr, self.m._btc, 'TOR_PAUSE', pause)
         self.m._btc.TOR_PAUSE = (0, 0)
         self.m._btc_price = lambda c: {'price': PRICE, 'at': time.time()}
-        self.m._btc_prices = lambda stamps: {t: PRICE for t in stamps}
+        self.real_prices, self.m._btc_prices = self.m._btc_prices, lambda stamps: {t: PRICE for t in stamps}
         self.posts = []
         self.m.notify_owner = lambda title, message, *a, **k: self.posts.append((title, message)) or True
         self.switch(True)
@@ -419,6 +421,44 @@ class BtcWalletTests(unittest.TestCase):
         self.read()
         self.assertEqual((self.chain.hosts, self.account()['amount']), ([], 0.3999))
         self.assertIn('your server 127.0.0.1 does not answer', self.account()['error'])
+
+    def test_prices_are_those_of_the_hour_and_the_question_says_nothing_about_when(self):
+        asked = []
+
+        def answer(req, timeout=0):
+            q = {k: v[0] for k, v in parse_qs(urlsplit(req.full_url).query).items()}
+            start, end = (calendar.timegm(time.strptime(q[k], '%Y-%m-%dT%H:%M:%SZ')) for k in ('start', 'end'))
+            asked.append((start, end, q['granularity']))
+            self.assertLess((end - start) / 3600, 300)   # Coinbase answers at most 300 rows
+            hours = [h for h in range(start, end + 1, 3600) if h <= time.time() and h != gap]
+            return io.BytesIO(json.dumps([[h, 0, 0, 0, h / 3600, 0] for h in reversed(hours)]).encode())   # newest first; the close is the hour's own number
+        now = int(time.time())
+        old, new = (now - 70 * DAY) // 3600 * 3600 + 1234, now - 60
+        gap = (now - 20 * DAY) // 3600 * 3600
+        with mock.patch.object(self.m.urllib.request, 'urlopen', answer):
+            got = self.real_prices([old, gap + 5, new])
+            self.assertEqual(got, {old: old // 3600, gap + 5: gap // 3600 - 1, new: new // 3600})
+            first = list(asked)
+            asked.clear()
+            self.real_prices([old + 2 * 3600])
+        self.assertEqual(first[0][0] % (30 * DAY), 0)
+        self.assertLessEqual(first[0][0], old)
+        self.assertEqual([b[0] - a[1] for a, b in zip(first, first[1:])], [3600] * (len(first) - 1))   # no hour left out
+        self.assertGreaterEqual(first[-1][1], now - 3600)
+        if (old + 2 * 3600) // (30 * DAY) == old // (30 * DAY):
+            self.assertEqual(asked, first)   # another payment, the same question
+
+    def test_a_server_that_lags_is_asked_again(self):
+        self.history()
+        mid = self.add(); self.read()
+        self.chain.tx([EMPLOYER], [(addr(0, 1), 1_000_000)], 600)
+        real = self.chain.esplora
+        self.chain.esplora = lambda path: [] if path.endswith('/txs') else real(path)   # counted, but not in the list yet
+        self.read(mid)
+        self.assertEqual((len(self.rows()), self.account()['amount'], self.account()['addresses']), (2, 0.4099, 3))
+        self.chain.esplora = real
+        self.read(mid)
+        self.assertEqual(len(self.rows()), 3)
 
     def test_a_payment_without_an_address_can_be_named(self):
         self.chain.tx([], [(addr(0, 0), 2_000_000)])   # newly mined: nobody sent it
