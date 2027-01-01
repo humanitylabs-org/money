@@ -402,6 +402,10 @@ class BtcWalletTests(unittest.TestCase):
         self.chain.asked.clear()
         self.read(mid)
         self.assertEqual((self.account()['error'], self.account()['amount'], self.chain.asked), ('Tor is not running on this Wizard', 0.3999, []))
+        self.m.BTC_TOR = ''   # not set up at all: no plain connection either
+        with mock.patch.object(btc.socket, 'create_connection', side_effect=AssertionError('plain connection')):
+            self.read(mid)
+        self.assertEqual(self.account()['error'], 'Tor is not running on this Wizard')
         self.assertEqual(len(self.rows()), 2)
 
     def test_own_servers_give_the_same_answer_and_tor_is_not_used(self):

@@ -422,6 +422,8 @@ def _open(host, port, tor=None, timeout=TIMEOUT):
     """A TCP connection, through Tor (host:port of its SOCKS proxy) when given. Every call gets its own circuit: Tor
     keeps connections with different SOCKS user names apart, so the server can't tell two look-ups come from one wallet."""
     if not tor:
+        if host.endswith('.onion'):   # no Tor set up: never ask the plain network for it
+            raise TorDown('Tor is not running on this Wizard')
         try:
             return socket.create_connection((host, port), timeout=timeout)
         except socket.gaierror:
