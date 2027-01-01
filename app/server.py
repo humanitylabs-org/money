@@ -93,6 +93,7 @@ def db():
       CREATE TABLE IF NOT EXISTS wallet (id TEXT PRIMARY KEY, address TEXT NOT NULL, data TEXT, at TEXT);
       CREATE TABLE IF NOT EXISTS wallet_tx (id TEXT PRIMARY KEY, wallet TEXT, network TEXT, hash TEXT, log INTEGER, block INTEGER,
         token TEXT, amount REAL, fee REAL, other TEXT);
+      CREATE INDEX IF NOT EXISTS wallet_tx_hash ON wallet_tx(hash);
       CREATE TABLE IF NOT EXISTS wallet_sync (wallet TEXT, network TEXT, state TEXT, PRIMARY KEY (wallet, network));
     ''')
     if 'kind' not in {r[1] for r in c.execute('PRAGMA table_info(categories)')}:
@@ -645,7 +646,7 @@ def _view(row, ctx):
     """His category wins, then his rules, then the bank's own category, then (beside Monarch) Monarch's pick for the
     same card, amount and date, then card payments, then what he called this merchant before."""
     t = dict(row)
-    payee = t.pop('w_other')   # a wallet transfer's other address
+    payee, sides = t.pop('w_other'), t.pop('w_sides')   # a wallet transfer's other address; 2 = a swap, one coin out and another in
     if payee:
         t['merchant'] = ctx['payees'].get(payee) or _evm.short(payee)
         if t['e_merchant'] == _evm.short(payee):
@@ -659,7 +660,7 @@ def _view(row, ctx):
         cat, came = rule['category'], 'rule'
     if not cat and t.get('source_category'):
         cat, came = t['source_category'], 'bank'
-    if not cat and payee in ctx['own_addresses']:
+    if not cat and payee and (payee in ctx['own_addresses'] or sides == 2):
         cat, came = ctx['transfer'], 'own'
     if not cat and isinstance(ctx, dict):
         if row['source'] != 'import':
@@ -704,7 +705,8 @@ def _tidy(desc):
 SELECT = '''SELECT t.source, t.id, t.account, a.institution, a.name AS account_name, a.last_four, t.date, t.amount,
   t.description, t.merchant, t.source_category, t.status, COALESCE(e.reviewed,0) AS reviewed, e.category AS e_category,
   e.merchant AS e_merchant, e.note, COALESCE(e.hidden,0) AS hidden, e.splits AS e_splits, lm.how AS local_how, lm.file AS local_file,
-  wt.other AS w_other, wt.network AS w_network, wt.token AS w_token, wt.amount AS w_amount, wt.fee AS w_fee, wt.hash AS w_hash
+  wt.other AS w_other, wt.network AS w_network, wt.token AS w_token, wt.amount AS w_amount, wt.fee AS w_fee, wt.hash AS w_hash,
+  CASE WHEN wt.id IS NOT NULL THEN (SELECT COUNT(DISTINCT substr(x.id, -3)) FROM wallet_tx x WHERE x.hash=wt.hash AND x.wallet=wt.wallet) END AS w_sides
   FROM tx t LEFT JOIN accounts a ON a.source=t.source AND a.id=t.account LEFT JOIN edits e ON e.source=t.source AND e.id=t.id
   LEFT JOIN local_meta lm ON t.source='local' AND lm.id=t.id LEFT JOIN wallet_tx wt ON t.source='wallet' AND wt.id=t.id'''
 

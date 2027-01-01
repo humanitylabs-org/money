@@ -208,6 +208,13 @@ class WalletTransactionTests(unittest.TestCase):
         self.m.update({'source': 'wallet', 'id': sent['id'], 'category': 'Business'})   # his own pick still wins
         self.assertEqual(self.m.transactions({'origin': 'wallet'})['summary']['out'], -300.5)
 
+    def test_a_swap_is_not_spending_and_income(self):
+        tx = self.net.send(ME, CLIENT, 2500 * 10 ** 6, TIP - 900)
+        self.net.send(CLIENT, ME, 10 ** 18, TIP - 900, token=WETH, tx=tx, index=2, gas_from=ME)
+        self.net.send(CLIENT, ME, 40 * 10 ** 6, TIP - 800)
+        self.sync()
+        self.assertEqual({r['amount']: r['category'] for r in self.rows()}, {-2500.5: 'Transfer', 2500.0: 'Transfer', 40.0: None})
+
     def test_ninety_days_then_only_new_blocks(self):
         day = 43200
         self.net.send(CLIENT, ME, 1 * 10 ** 6, TIP - 89 * day)
