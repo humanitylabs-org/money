@@ -103,6 +103,21 @@ class WalletTests(unittest.TestCase):
         ov = next(m for m in self.m.overview()['manual'] if m['kind'] == 'evm')
         self.assertIn('ETH on Ethereum', ov['detail'])
 
+    def test_live_wallet_is_not_called_manual(self):
+        """#65: only typed-in amounts are Manual; a wallet read from its address says so everywhere."""
+        self.m._btc_price = lambda c: {'price': 50000.0}
+        self.m.manual_save({'name': 'Hot wallet', 'kind': 'evm', 'address': ADDR})
+        self.m.manual_save({'name': 'Cold storage', 'kind': 'btc', 'amount': 0.1})
+        mid = self.m.manual_save({'name': 'Cash', 'kind': 'usd', 'amount': 900})['id']
+        want = {'Hot wallet': ('wallet', 'Live wallet'), 'Cold storage': ('manual', 'Manual'), 'Cash': ('manual', 'Manual')}
+        out = self.m.rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'money_net_worth', 'arguments': {}}})
+        rows = json.loads(out['result']['content'][0]['text'])['accounts']
+        self.assertEqual({a['name']: (a['origin'], a['origin_name']) for a in rows}, want)
+        self.assertEqual({a['name']: a['institution'] for a in rows}, {k: v[1] for k, v in want.items()})
+        self.assertEqual({a['name']: (a['origin'], a['origin_name']) for a in self.m.overview()['manual']}, want)
+        self.m.manual_save({'id': mid, 'name': 'Cash', 'kind': 'evm', 'address': ADDR[:-1] + '9'})   # converted: follows the new kind
+        self.assertEqual(next(a for a in self.m.networth()['accounts'] if a['name'] == 'Cash')['origin'], 'wallet')
+
     def test_failed_network_keeps_last_good_value(self):
         mid = self.m.manual_save({'name': 'w', 'kind': 'evm', 'address': ADDR})['id']
         self.fake.down = {'rpc.linea.build', 'linea-rpc.publicnode.com', 'linea.drpc.org'}
