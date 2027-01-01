@@ -803,3 +803,10 @@ html[data-color-scheme="light"] { --pos: color-mix(in oklch, var(--wz-success, v
 .mn-actual-bank .mn-small { margin: 0; }
 .mn-actual-token { display: flex; flex-direction: column; gap: 6px; }
 .mn-actual-err { color: var(--danger); }
+
+/* switch finances:wallet-transactions (money#62): what a crypto transfer moved */
+.mn-chain { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--solid-2); font-size: var(--mn-t-xs); }
+.mn-chain[hidden] { display: none; }
+.mn-chain dt { color: var(--ink-3); }
+.mn-chain dd { margin: 0; overflow-wrap: anywhere; }
+.mn-chain a { color: var(--accent); }

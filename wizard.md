@@ -52,6 +52,8 @@ Finances reads from a bank-connection app on your box: SimpleFIN by default, or 
 
 Crypto wallets: with the "Crypto wallets" switch on, a manual account can be a public 0x wallet address instead of a number. Finances reads its coins and tokens on Ethereum, Base, Arbitrum, Optimism, Polygon, Linea, Gnosis, BNB, Avalanche, Scroll, zkSync and Unichain over public networks (no keys, no sign-in), values them in dollars on every sync and counts them in net worth.
 
+Crypto wallet transactions: with the "Crypto wallet transactions" switch on, payments in and out of those wallets show up as transactions to review, in dollars at the time of the payment, with the token, network, network fee and a link to the block explorer. The first time it reads the last 90 days. Name an address once ("James") and later payments from it carry the name. It reads known tokens everywhere, and a network's own coin where a keyless source answers; BNB's public servers only keep the last hours.
+
 No bank connection yet? With the "Use Finances without a bank" switch on, import a CSV, OFX or QFX file downloaded from any bank's website (columns are remembered per bank, and importing again skips what's already there), or add spending by hand. Those transactions get the same review, categories, rules and monthly spending.
 
 Reply: open a transaction (or an alert at the top) and tap Reply to start a new chat with your agent about it. It opens an unsent Chats draft with the item attached; Finances never sends anything.

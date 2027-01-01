@@ -91,6 +91,10 @@ def db():
         category TEXT, seen TEXT);
       CREATE TABLE IF NOT EXISTS local_meta (id TEXT PRIMARY KEY, how TEXT, file TEXT, added TEXT);
       CREATE TABLE IF NOT EXISTS wallet (id TEXT PRIMARY KEY, address TEXT NOT NULL, data TEXT, at TEXT);
+      CREATE TABLE IF NOT EXISTS wallet_tx (id TEXT PRIMARY KEY, wallet TEXT, network TEXT, hash TEXT, log INTEGER, block INTEGER,
+        token TEXT, amount REAL, fee REAL, other TEXT);
+      CREATE INDEX IF NOT EXISTS wallet_tx_hash ON wallet_tx(hash);
+      CREATE TABLE IF NOT EXISTS wallet_sync (wallet TEXT, network TEXT, state TEXT, PRIMARY KEY (wallet, network));
     ''')
     if 'kind' not in {r[1] for r in c.execute('PRAGMA table_info(categories)')}:
         c.execute('ALTER TABLE categories ADD COLUMN kind TEXT')   # expense | income | transfer (None = guess by name)
@@ -340,6 +344,7 @@ def start_sync(force=False):
             pass
         ACTUAL_KICK.set()
     threading.Thread(target=run, daemon=True).start()
+    TRANSFERS_KICK.set()
 
 
 def _scheduler():
@@ -487,6 +492,9 @@ def _memory(c):
     for r in c.execute('''SELECT t.source, t.merchant, t.description, t.source_category, e.category FROM tx t
                           LEFT JOIN edits e ON e.source=t.source AND e.id=t.id'''):
         cat = r['category'] or (r['source_category'] if r['source'] == 'import' else None)
+        if r['source'] == 'wallet':   # the whole address, never its short form: scammers make lookalikes of that
+            add((r['description'] or '').split(' ')[0], cat)
+            continue
         if cat:
             add(r['merchant'] or r['description'], cat)
             if r['source'] != 'import' and r['description']:
@@ -596,7 +604,8 @@ def _context(c):
     names = {r[0] for r in c.execute('SELECT name FROM categories')}
     pay = next((n for n in ('Credit Card Payment', 'Card Payment') if n in names), 'Credit Card Payment')
     merged = {k.lower(): v for k, v in (_setting(c, 'merged') or {}).items()}
-    return {'rules': _rules(c), 'memory': _memory(c), 'hints': hints, 'payment': pay, 'merged': merged, 'names': names}
+    return {'rules': _rules(c), 'memory': _memory(c), 'hints': hints, 'payment': pay, 'merged': merged, 'names': names,
+            **_wallet_context(c)}
 
 
 def _hint(t, hints):
@@ -637,6 +646,11 @@ def _view(row, ctx):
     """His category wins, then his rules, then the bank's own category, then (beside Monarch) Monarch's pick for the
     same card, amount and date, then card payments, then what he called this merchant before."""
     t = dict(row)
+    payee, sides = t.pop('w_other'), t.pop('w_sides')   # a wallet transfer's other address; 2 = a swap, one coin out and another in
+    if payee:
+        t['merchant'] = ctx['payees'].get(payee) or _evm.short(payee)
+        if t['e_merchant'] == _evm.short(payee):
+            t['e_merchant'] = None
     rules = ctx['rules'] if isinstance(ctx, dict) else ctx
     rule = _apply_rules(t, rules)
     cat, came = t.pop('e_category'), 'you'
@@ -646,6 +660,8 @@ def _view(row, ctx):
         cat, came = rule['category'], 'rule'
     if not cat and t.get('source_category'):
         cat, came = t['source_category'], 'bank'
+    if not cat and payee and (payee in ctx['own_addresses'] or sides == 2):
+        cat, came = ctx['transfer'], 'own'
     if not cat and isinstance(ctx, dict):
         if row['source'] != 'import':
             cat, came = _hint(t, ctx['hints']), 'monarch'
@@ -653,6 +669,8 @@ def _view(row, ctx):
             cat, came = ctx['payment'], 'payment'
         if not cat:
             cat, came = _remember(t, ctx['memory']), 'memory'
+        if not cat and payee and EXCHANGE_RE.search(t['e_merchant'] or t['merchant']):
+            cat, came = ctx['transfer'], 'own'
         if not cat:
             cat, came = _common(t, ctx['names']), 'common'
     merged = ctx.get('merged') if isinstance(ctx, dict) else None
@@ -686,9 +704,11 @@ def _tidy(desc):
 
 SELECT = '''SELECT t.source, t.id, t.account, a.institution, a.name AS account_name, a.last_four, t.date, t.amount,
   t.description, t.merchant, t.source_category, t.status, COALESCE(e.reviewed,0) AS reviewed, e.category AS e_category,
-  e.merchant AS e_merchant, e.note, COALESCE(e.hidden,0) AS hidden, e.splits AS e_splits, lm.how AS local_how, lm.file AS local_file
+  e.merchant AS e_merchant, e.note, COALESCE(e.hidden,0) AS hidden, e.splits AS e_splits, lm.how AS local_how, lm.file AS local_file,
+  wt.other AS w_other, wt.network AS w_network, wt.token AS w_token, wt.amount AS w_amount, wt.fee AS w_fee, wt.hash AS w_hash,
+  CASE WHEN wt.id IS NOT NULL THEN (SELECT COUNT(DISTINCT substr(x.id, -3)) FROM wallet_tx x WHERE x.hash=wt.hash AND x.wallet=wt.wallet) END AS w_sides
   FROM tx t LEFT JOIN accounts a ON a.source=t.source AND a.id=t.account LEFT JOIN edits e ON e.source=t.source AND e.id=t.id
-  LEFT JOIN local_meta lm ON t.source='local' AND lm.id=t.id'''
+  LEFT JOIN local_meta lm ON t.source='local' AND lm.id=t.id LEFT JOIN wallet_tx wt ON t.source='wallet' AND wt.id=t.id'''
 
 
 def _key(inst, name, last_four):
@@ -750,14 +770,16 @@ def transactions(args, c=None):
     c = c or db()
     try:
         src = active_source(c)
-        # hand-added and bank-file rows sit beside the bank's
-        q, p = [SELECT + " WHERE t.source IN (?, 'import', 'local')"], [src]
+        # hand-added, bank-file and (switch wallet-transactions) crypto wallet rows sit beside the bank's
+        q, p = [SELECT + " WHERE t.source IN (?, 'import', 'local', ?)"], [src, 'wallet' if switch_on('wallet-transactions') else 'local']
         if args.get('origin') == 'bank':
             q.append('AND t.source=?'); p.append(src)
         elif args.get('origin') == 'import':
             q.append("AND t.source='import'")
         elif args.get('origin') == 'local':
             q.append("AND t.source='local'")
+        elif args.get('origin') == 'wallet':
+            q.append("AND t.source='wallet'")
         for key, op in (('from', '>='), ('to', '<=')):
             v = args.get(key)
             if v:
@@ -805,11 +827,16 @@ def transactions(args, c=None):
                         continue   # the live connection covers this account from here on: never show it twice
             v = _view(r, ctx)
             how, file = v.pop('local_how', None), v.pop('local_file', None)
+            w = {k: v.pop('w_' + k) for k in ('network', 'token', 'amount', 'fee', 'hash')}
             if r['source'] == 'local':
                 v['origin'], v['added'] = 'local', how or 'file'
                 v['origin_name'] = 'Added by hand' if how == 'hand' else (file or 'A bank file')
                 if file:
                     v['file'] = file
+            elif r['source'] == 'wallet':
+                net = _evm.BY_ID[w['network']]['name']
+                v['origin'], v['origin_name'] = 'wallet', net
+                v['chain'] = dict(w, network=net, address=r['w_other'], link=_evmtx.NET[w['network']]['tx'] + w['hash'])
             else:
                 v['origin'] = 'import' if r['source'] == 'import' else 'bank'
                 v['origin_name'] = names[v['origin']]
@@ -892,7 +919,11 @@ def reply_context(args):
             lines.append(f'Card/account: {acct}')
         if t.get('description') and t.get('description') != name:
             lines.append(f"Bank description: {t['description'][:200]}")
-        came = {'you': 'set by Miguel', 'rule': 'from a rule', 'bank': "the bank's", 'monarch': "Monarch's pick",
+        if t.get('chain'):
+            w = t['chain']
+            lines.append(f"Crypto transfer: {_coins(w['amount'])} {w['token']} on {w['network']}, other address {w['address']}, "
+                         f"network fee {_amount_text(w['fee']).lstrip('+')}, transaction {w['link']}")
+        came = {'own': 'money between his own accounts', 'you': 'set by Miguel', 'rule': 'from a rule', 'bank': "the bank's", 'monarch': "Monarch's pick",
                 'payment': 'card payment', 'memory': 'what he used before', 'common': 'common merchant guess'}
         if t.get('splits'):
             lines.append('Split: ' + '; '.join(f"{x['category']} {_amount_text(x['amount'], cur)}" for x in t['splits']))
@@ -1257,6 +1288,8 @@ def manual_accounts(c):
             r['as_of'] = data.get('at')
             r['failed'] = _evm.failed_names(data)
             r['networks'] = sorted({b['network'] for b in r['breakdown']})
+            if switch_on('wallet-transactions'):
+                r['transfers'] = _transfers_status(c, r['id'])
     return rows
 
 
@@ -1287,6 +1320,7 @@ def wallet_refresh(mid=None):
         c.close()
     if mid and not todo:
         raise Problem(404, 'No such wallet.')
+    TRANSFERS_KICK.set()   # a wallet's transfers are read whenever its balance is
     done = []
     with WALLET_LOCK:
         for w in todo:
@@ -1304,6 +1338,253 @@ def wallet_refresh(mid=None):
     if mid:
         return dict(done[0], ok=True)
     return {'ok': True, 'wallets': done}
+
+
+# ---- crypto wallet transactions (#62, switch wallet-transactions): transfers in and out of each tracked wallet ----
+# Rows live in tx/accounts under source 'wallet', so review, categories, rules, spending and the inbox treat them like a
+# bank's. Per wallet and network, `wallet_sync` keeps the blocks still unread as ranges, newest read first: a payment
+# made today shows at once while the 90 days before it fill in, and a network that fails just leaves its range unread for
+# the next sync. Blocks too new to be final are read again every time; what is found there shows as pending.
+TRANSFERS_DAYS = 90
+TRANSFERS_SECONDS = 20       # of older blocks per network and pass; an unfinished backfill goes on in the next pass
+TRANSFERS_PAUSE = 0.2        # between requests to a public node, which answer 429 when asked too fast
+TRANSFERS_LOCK = threading.Lock()
+TRANSFERS_KICK = threading.Event()
+EXCHANGE_RE = re.compile(r'\b(coinbase|binance|kraken|bitstamp|bitfinex|gemini|okx|bybit|kucoin|crypto\.com|gate\.io|bitget|mexc|'
+                         r'htx|huobi|bitkub|robinhood|bitpanda|exchange)\b', re.I)
+
+
+def _coins(v):
+    return f'{v:,.8f}'.rstrip('0').rstrip('.')
+
+
+def _wallet_context(c):
+    """For _view: the names he gave addresses, the addresses that are his own, and his category for moved money."""
+    if not switch_on('wallet-transactions'):
+        return {'payees': {}, 'own_addresses': set(), 'transfer': None}
+    payees = {}
+    for r in c.execute("""SELECT w.other, e.merchant FROM edits e JOIN wallet_tx w ON w.id=e.id
+                          WHERE e.source='wallet' AND e.merchant IS NOT NULL ORDER BY e.at, e.rowid"""):
+        if r['merchant'] != _evm.short(r['other']):
+            payees[r['other']] = r['merchant']
+    own = {r[0].lower() for r in c.execute('SELECT address FROM wallet')}
+    own |= {t[1].lower() for ch in _evm.CHAINS for t in ch['tokens'] if t[0] == 'W' + ch['native'][0]}   # wrapping his own coin
+    return {'payees': payees, 'own_addresses': own, 'transfer': _transfer_category(c)}
+
+
+def _transfer_category(c):
+    kinds = _kinds(c)
+    names = [r[0] for r in c.execute('SELECT name FROM categories ORDER BY pos') if kinds[r[0].lower()] == 'transfer' and 'card' not in r[0].lower()]
+    return next((n for n in names if n.lower() in ('transfer', 'transfers')), names[0] if names else None)
+
+
+def _transfers_forget(c, mid):
+    """The wallet is gone or has another address. His edits stay, so adding the same address again brings them back."""
+    c.execute("DELETE FROM tx WHERE source='wallet' AND account=?", (mid,))
+    c.execute("DELETE FROM accounts WHERE source='wallet' AND id=?", (mid,))
+    c.execute('DELETE FROM wallet_tx WHERE wallet=?', (mid,))
+    c.execute('DELETE FROM wallet_sync WHERE wallet=?', (mid,))
+
+
+def _transfers_status(c, mid):
+    """For the wallet's sheet and the agent: how many, whether older ones are still coming, and what can't be read."""
+    st = {r['network']: json.loads(r['state']) for r in c.execute('SELECT network, state FROM wallet_sync WHERE wallet=?', (mid,))}
+    name = lambda ids: [ch['name'] for ch in _evm.CHAINS if ch['id'] in ids]
+    # a network whose newest blocks were read but older ones not has nodes that don't keep that much history
+    bad = {k for k, s in st.items() if s.get('error') and not _transfers_unfinished(s)}
+    older = {k for k in bad if st[k].get('newest')}
+    return {'count': c.execute("SELECT COUNT(*) FROM tx WHERE source='wallet' AND account=?", (mid,)).fetchone()[0],
+            'reading': name({k for k, s in st.items() if _transfers_unfinished(s)}),
+            'not_read': name(bad - older), 'older_not_read': name(older),
+            'coins_not_read': name({k for k, s in st.items() if s.get('coin_error') or k in _evmtx.NO_COIN})}
+
+
+def _transfers_unfinished(st):
+    """More to read right away. A network that got nowhere last time waits for the next sync instead."""
+    return bool(st.get('coin_more') or st.get('todo')) and (not st.get('error') or st.get('moved'))
+
+
+def _transfers_save(w, net, st, found=(), span=None, final=0):
+    """Store what one read found, and what is left to read, in one step. span = the blocks it covered: a pending row in
+    them that wasn't found again was dropped by the network. False when the wallet or the switch is gone."""
+    now = _now()
+    with LOCK:
+        c = db()
+        try:
+            with c:
+                row = c.execute("SELECT m.name FROM manual m JOIN wallet w ON w.id=m.id WHERE m.id=? AND w.address=?", (w['id'], w['address'])).fetchone()
+                if not row or not switch_on('wallet-transactions'):
+                    return False
+                c.execute("INSERT OR REPLACE INTO accounts VALUES ('wallet',?,'Crypto wallet',?,NULL,'crypto','USD',NULL,NULL)", (w['id'], row['name']))
+                if not _transfer_category(c):
+                    c.execute("INSERT OR IGNORE INTO categories(name,pos,kind) VALUES ('Transfer', (SELECT COALESCE(MAX(pos),0)+1 FROM categories), 'transfer')")
+                ids = set()
+                for t in found:
+                    tid = f"{net}:{t['hash']}:{'coin' if t['log'] < 0 else t['log']}:{'out' if t['out'] else 'in'}"
+                    ids.add(tid)
+                    fee = t['fee']   # one transaction's gas counts once, also when its coins and tokens are read apart
+                    if fee and c.execute('SELECT 1 FROM wallet_tx WHERE wallet=? AND network=? AND hash=? AND fee>0 AND id<>?', (w['id'], net, t['hash'], tid)).fetchone():
+                        fee = 0
+                    amount = round(-(t['usd'] + fee) if t['out'] else t['usd'], 2)
+                    c.execute("""INSERT INTO tx VALUES ('wallet',?,?,?,?,?,NULL,NULL,?,?)
+                                 ON CONFLICT(source,id) DO UPDATE SET status=excluded.status, seen=excluded.seen""",
+                              (tid, w['id'], dt.datetime.fromtimestamp(t['ts']).date().isoformat(), amount,
+                               f"{t['other']} · {_coins(t['amount'])} {t['symbol']} on {_evm.BY_ID[net]['name']}",
+                               'posted' if t['block'] <= final else 'pending', now))
+                    c.execute('INSERT OR REPLACE INTO wallet_tx VALUES (?,?,?,?,?,?,?,?,?,?)',
+                              (tid, w['id'], net, t['hash'], t['log'], t['block'], t['symbol'], t['amount'], round(fee, 6), t['other']))
+                if span:
+                    lo, hi, coin = span
+                    for r in c.execute(f"""SELECT w.id FROM wallet_tx w JOIN tx t ON t.source='wallet' AND t.id=w.id WHERE w.wallet=? AND w.network=?
+                                           AND t.status='pending' AND w.block BETWEEN ? AND ? AND w.log {'<' if coin else '>='} 0""", (w['id'], net, lo, hi)).fetchall():
+                        if r['id'] not in ids:
+                            c.execute("DELETE FROM tx WHERE source='wallet' AND id=?", (r['id'],))
+                            c.execute('DELETE FROM wallet_tx WHERE id=?', (r['id'],))
+                c.execute('INSERT OR REPLACE INTO wallet_sync VALUES (?,?,?)', (w['id'], net, json.dumps(st)))
+                return True
+        finally:
+            c.close()
+
+
+def _transfers_network(w, ch, st, fresh):
+    """One wallet on one network: what is new (fresh), newest blocks first, then older unread ones until the time for
+    this pass is up."""
+    net, addr = ch['id'], w['address']
+    st = dict(json.loads(json.dumps(st or {})), error=None, moved=False, newest=bool(st and not fresh))   # a copy: what fails to save stays unread
+    try:
+        head = final = st.get('final', 0)
+        if fresh:
+            head = _evmtx.head(ch)
+            final = st['final'] = head - _evmtx.NET[net]['confirm']
+        if 'next' not in st:
+            st['since'] = int(time.time()) - TRANSFERS_DAYS * 86400
+            st['next'] = st['coin_next'] = _evmtx.block_at(ch, st['since'], final)
+            st['todo'] = []
+        if final >= st['next']:
+            st['todo'].append([st['next'], final])
+            st['next'] = final + 1
+        else:
+            st['newest'] = True
+
+        def read(lo, hi):
+            """Read from hi down as far as one request goes -> the first block read, or None to stop."""
+            time.sleep(TRANSFERS_PAUSE)
+            start, logs = _evmtx.read_logs(ch, addr, lo, hi)
+            found = [t for t in _evmtx.value(ch, addr, _evmtx.from_logs(ch, addr, logs)) if t['ts'] >= st['since']]
+            if hi <= final:   # settled blocks are done for good
+                st['todo'][-1][1] = start - 1
+                st['newest'] = st['moved'] = True
+                if start <= lo:
+                    st['todo'].pop()
+            return start if _transfers_save(w, net, st, found, (start, hi, False), final) else None
+
+        hi = head
+        while hi >= st['next']:   # not final yet: read again on every sync
+            start = read(st['next'], hi)
+            if start is None:
+                return
+            hi = start - 1
+        if fresh or st.get('coin_more'):
+            _transfers_coin(w, ch, st, final)
+        until = time.time() + TRANSFERS_SECONDS
+        while st['todo'] and time.time() < until:
+            if read(*st['todo'][-1]) is None:
+                return
+    except _evm.ChainError as e:
+        st['error'] = str(e)[:200]
+    _transfers_save(w, net, st)
+
+
+def _transfers_coin(w, ch, st, final):
+    """Plain coin transfers from the network's explorer. One that doesn't answer never holds up the token transfers."""
+    if not _evmtx.NET[ch['id']]['coin']:
+        return
+    st['coin_error'] = None
+    try:
+        start, more, until = st['coin_next'], True, time.time() + TRANSFERS_SECONDS
+        while more and time.time() < until:
+            found, last, done = _evmtx.coin_transfers(ch, w['address'], start)
+            found = [t for t in _evmtx.value(ch, w['address'], found) if t['ts'] >= st['since']]
+            more = st['coin_more'] = not done
+            upto = last if more else 1 << 62
+            span = (start, upto, True)
+            if more:
+                start = max(last, start + 1)
+            # only as far as the newest transaction it listed: an explorer that lags must not hide a later one
+            st['coin_next'] = max(st['coin_next'], min(start if more else last, final + 1))
+            if not _transfers_save(w, ch['id'], st, found, span, final):
+                return
+    except _evm.ChainError as e:
+        st['coin_error'], st['coin_more'] = str(e)[:200], False   # it goes on from coin_next at the next sync
+
+
+def wallet_transfers(force=False):
+    """Read what is due: everything on a sync, otherwise only new wallets and unfinished backfills. Returns how
+    many networks were due."""
+    if not switch_on('wallet-transactions') or not TRANSFERS_LOCK.acquire(blocking=False):
+        return 0
+    try:
+        count = "SELECT COUNT(*) FROM tx WHERE source='wallet'"
+        c = db()
+        try:
+            before = c.execute(count).fetchone()[0]
+            wallets, todo = {}, []
+            for r in c.execute("SELECT w.id, w.address FROM wallet w JOIN manual m ON m.id=w.id WHERE m.kind='evm' ORDER BY w.rowid"):
+                wallets.setdefault(r['address'].lower(), dict(r))   # the same address twice is one wallet
+            for w in wallets.values():
+                have = {r['network']: json.loads(r['state']) for r in c.execute('SELECT network, state FROM wallet_sync WHERE wallet=?', (w['id'],))}
+                for ch in _evm.CHAINS:
+                    st = have.get(ch['id'])
+                    if force or not st or _transfers_unfinished(st):
+                        todo.append((w, ch, st, force or not st))
+            todo.sort(key=lambda job: job[2] is not None)   # a wallet just added comes before older backfills
+            todo = [[job for job in todo if job[1] is ch] for ch in _evm.CHAINS]   # one wallet at a time per network, or its nodes refuse
+            todo = [jobs for jobs in todo if jobs]
+        finally:
+            c.close()
+        due = sum(map(len, todo))
+        if not due:
+            return 0
+
+        def worker():
+            while True:
+                with taking:
+                    if not todo:
+                        return
+                    jobs = todo.pop(0)
+                for job in jobs:
+                    try:
+                        _transfers_network(*job)
+                    except Exception as e:  # noqa: BLE001 - one network's surprise never stops the others
+                        _transfers_save(job[0], job[1]['id'], dict(job[2] or {}, error=type(e).__name__, moved=False))
+        taking = threading.Lock()
+        ts = [threading.Thread(target=worker, daemon=True) for _ in range(_evm.WORKERS)]   # the container allows 64 processes
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        c = db()
+        try:
+            new = c.execute(count).fetchone()[0] - before
+        finally:
+            c.close()
+        ACTUAL_KICK.set()
+        if force or new > 0:
+            check_alerts()
+        return due
+    finally:
+        TRANSFERS_LOCK.release()
+
+
+def _transfers_loop():
+    due = 0
+    while True:
+        force = TRANSFERS_KICK.wait(1 if due else 20)   # right on while a backfill is unfinished
+        TRANSFERS_KICK.clear()
+        try:
+            due = wallet_transfers(force)
+        except Exception:  # noqa: BLE001 - try again on the next round
+            due = 0
 
 
 def _wallet_loop_once():
@@ -1350,6 +1631,7 @@ def manual_save(body):
                 c.execute('INSERT OR REPLACE INTO manual VALUES (?,?,?,?,?,?)', (mid, name, kind, round(amount, 8),
                           (str(body.get('note') or '').strip()[:200] or None), _now()))
                 c.execute('DELETE FROM wallet WHERE id=?', (mid,))
+                _transfers_forget(c, mid)
         finally:
             c.close()
     return {'ok': True, 'id': mid}
@@ -1374,8 +1656,10 @@ def _wallet_save(body):
                 same = old and old['address'].lower() == addr.lower()
                 prev = c.execute("SELECT amount FROM manual WHERE id=? AND kind='evm'", (mid,)).fetchone()
                 c.execute('INSERT OR REPLACE INTO manual VALUES (?,?,?,?,?,?)', (mid, name, 'evm', prev['amount'] if (prev and same) else 0, note, _now()))
+                c.execute("UPDATE accounts SET name=? WHERE source='wallet' AND id=?", (name, mid))
                 if not same:
                     c.execute('INSERT OR REPLACE INTO wallet VALUES (?,?,?,?)', (mid, addr, None, None))
+                    _transfers_forget(c, mid)
         finally:
             c.close()
     if same:
@@ -1400,6 +1684,7 @@ def manual_delete(mid):
                 if not c.execute('DELETE FROM manual WHERE id=?', (mid,)).rowcount:
                     raise Problem(404, 'No such account.')
                 c.execute('DELETE FROM wallet WHERE id=?', (mid,))
+                _transfers_forget(c, mid)
         finally:
             c.close()
     return {'ok': True}
@@ -1690,11 +1975,19 @@ def _charge_line(r, cur):
     acct = (r.get('account_name') or '').strip()
     l4 = (r.get('last_four') or '')[-4:]
     where = acct + (f' ··{l4}' if l4 and l4 not in acct else '')
-    return f"{_amount_text(r['amount'], cur)} at {name}" + (f' on {where}' if where else '') + f" ({r.get('category') or 'Uncategorized'})"
+    return f"{_amount_text(r['amount'], cur)} {'from' if r['amount'] > 0 else 'to' if r.get('origin') == 'wallet' else 'at'} {name}" + (f' on {where}' if where else '') + f" ({r.get('category') or 'Uncategorized'})"
+
+
+ALERTS_LOCK = threading.Lock()
 
 
 def check_alerts(post=None, now=None):
     """Compare what needs the owner now with what he was already told; send only what's new. Returns a summary."""
+    with ALERTS_LOCK:   # bank and wallet syncs both end here; at the same moment each would tell him the same thing
+        return _check_alerts(post, now)
+
+
+def _check_alerts(post, now):
     post = post or notify_owner
     now = now or time.time()
     c = db()
@@ -1712,6 +2005,8 @@ def check_alerts(post=None, now=None):
         problems = attention(c, src, allaccts, visible)
         since = (dt.datetime.fromtimestamp(now, dt.timezone.utc).date() - dt.timedelta(days=ALERT_DAYS)).isoformat()
         rows = transactions({'from': since, 'origin': 'bank', 'direction': 'out', 'min_abs': cfg['large'], 'limit': 200}, c)['transactions']
+        if switch_on('wallet-transactions'):   # a wallet's large payments in count too: no bank tells him about those
+            rows += transactions({'from': since, 'origin': 'wallet', 'min_abs': cfg['large'], 'limit': 200}, c)['transactions']
         kinds = _kinds(c)
         cur = {a['id']: a['currency'] for a in allaccts}
     finally:
@@ -1743,15 +2038,17 @@ def check_alerts(post=None, now=None):
         if kinds.get((r.get('category') or '').lower()) == 'transfer':
             continue
         k = f"{r.get('account')}|{round(r['amount'], 2)}|{(r.get('merchant') or r.get('description') or '').lower()[:40]}"
+        if r['source'] == 'wallet':
+            k = 'wallet|' + r['id']   # its id never changes, and the same amount can come from the same payer every month
         if k in told or k in [x[0] for x in new]:
             continue
         new.append((k, r))
     if new and not first:
         if len(new) == 1:
-            ok = post('Large charge', _charge_line(new[0][1], cur.get(new[0][1].get('account'))) + '.')
+            ok = post('Large payment received' if new[0][1]['amount'] > 0 else 'Large charge', _charge_line(new[0][1], cur.get(new[0][1].get('account'))) + '.')
         else:
             lines = [_charge_line(r, cur.get(r.get('account'))) for _, r in new[:6]]
-            ok = post(f'{len(new)} large charges', '; '.join(lines) + ('; and more.' if len(new) > 6 else '.'))
+            ok = post(f"{len(new)} large {'transactions' if any(r['amount'] > 0 for _, r in new) else 'charges'}", '; '.join(lines) + ('; and more.' if len(new) > 6 else '.'))
         if ok:
             sent += [k for k, _ in new]
         else:
@@ -1823,6 +2120,8 @@ def overview():
     finally:
         c.close()
     out['local_accounts'] = local_accounts()
+    if switch_on('wallet-transactions'):
+        out['wallet_transactions'] = True
     out['actual'] = actual_status()
     cash = sum(a['balance'] or 0 for a in accts if (a['type'] or '') in ('depository', 'checking', 'savings') or re.search(r'check|saving|ckg', (a['name'] or ''), re.I))
     out['cash'] = round(cash, 2)
@@ -2248,6 +2547,7 @@ def local_import(body):
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import actual as _act   # noqa: E402  (app/actual.py: the sync client)
 import evm as _evm   # noqa: E402  (app/evm.py: crypto wallet balances, #57)
+import evm_tx as _evmtx   # noqa: E402  (app/evm_tx.py: crypto wallet transfers, #62)
 
 ACTUAL_URL = os.environ.get('MONEY_ACTUAL_URL', 'http://finances-actual:5006').strip()
 ACTUAL_SECONDS = float(os.environ.get('MONEY_ACTUAL_SECONDS', '60'))
@@ -2303,12 +2603,13 @@ def _act_accounts(c):
     src = active_source(c)
     ex = _excluded(c)
     out, at = [], {}
-    for a in c.execute('''SELECT * FROM accounts WHERE source IN (?, 'import', 'local')
-                          ORDER BY CASE source WHEN ? THEN 0 WHEN 'local' THEN 1 ELSE 2 END, institution, name''', (src, src)):
+    for a in c.execute('''SELECT * FROM accounts WHERE source IN (?, 'import', 'local', ?)
+                          ORDER BY CASE source WHEN ? THEN 0 WHEN 'local' THEN 1 ELSE 2 END, institution, name''',
+                       (src, 'wallet' if switch_on('wallet-transactions') else 'local', src)):
         if _is_out(ex, a['institution'], a['name'], a['last_four']):
             continue
         k = _key(a['institution'], a['name'], a['last_four'])
-        akey = 'acct:k:' + ':'.join(str(x) for x in k) if k and a['source'] != 'local' else f"acct:{a['source']}|{a['id']}"
+        akey = 'acct:k:' + ':'.join(str(x) for x in k) if k and a['source'] not in ('local', 'wallet') else f"acct:{a['source']}|{a['id']}"
         if akey in at:
             at[akey][1].append((a['source'], a['id']))
             continue
@@ -2573,7 +2874,7 @@ def _act_fingerprint(c):
                   (SELECT COUNT(*) || MAX(id) FROM rules), (SELECT GROUP_CONCAT(name || COALESCE(kind,'') || COALESCE(grp,'') || pos, '|') FROM categories),
                   (SELECT GROUP_CONCAT(source || id || COALESCE(name,'') || COALESCE(balance,''), '|') FROM accounts),
                   (SELECT GROUP_CONCAT(k || COALESCE(v,''), '|') FROM settings WHERE k IN ('source','excluded','merged','import_keep','history'))'''
-    return hashlib.sha1(json.dumps(list(c.execute(q).fetchone())).encode()).hexdigest()
+    return hashlib.sha1(json.dumps([*c.execute(q).fetchone(), *([1] if switch_on('wallet-transactions') else [])]).encode()).hexdigest()
 
 
 def actual_copy():
@@ -2840,6 +3141,11 @@ def _tools():
             props['kind']['enum'] = ['btc', 'usd', 'evm']
             props['address'] = {'type': 'string', 'description': 'Public 0x wallet address (kind evm only).'}
             t['inputSchema']['required'] = ['kind']
+        if t['name'] == 'money_transactions' and switch_on('wallet-transactions'):
+            t = json.loads(json.dumps(t))
+            t['description'] += (" origin wallet = transfers in and out of his tracked crypto wallets, in dollars at the time; each row's chain says"
+                                 " network, token, amount, network fee, the other address and the explorer link.")
+            t['inputSchema']['properties']['origin']['enum'].append('wallet')
         out.append(t)
     return out
 
@@ -3079,7 +3385,12 @@ import threading as _sw_threading
 from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
-SWITCHES = []
+SWITCHES = [
+    {'id': 'wallet-transactions', 'name': 'Crypto wallet transactions', 'default': False, 'reason': 'experimental',
+     'description': 'Payments in and out of your tracked crypto wallets show up as transactions to review, like a bank account. '
+                    'The first time it reads the last 90 days.',
+     'issues': ['humanitylabs-org/money#62']},
+]
 RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets'}   # now on for everyone (#29, #38, #57); stored values are cleared at start
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
@@ -3239,4 +3550,5 @@ if __name__ == '__main__':
     threading.Thread(target=_sources_loop, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()
     threading.Thread(target=_actual_loop, daemon=True).start()
+    threading.Thread(target=_transfers_loop, daemon=True).start()
     ThreadingHTTPServer((os.environ.get('BIND', '0.0.0.0'), int(PORT)), Handler).serve_forever()

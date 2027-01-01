@@ -235,6 +235,21 @@ class ActualBudgetTests(unittest.TestCase):
         self.assertEqual(ov['counts'], {'accounts': 1, 'transactions': 3, 'categories': len(names) - 1, 'rules': 1})
         self.assertTrue(ov['ready'])
 
+    def test_wallet_transactions_are_copied_while_their_switch_is_on(self):   # money#62
+        c = self.m.db()
+        with c:
+            c.execute("INSERT INTO accounts VALUES ('wallet','m1','Crypto wallet','Hot 4321',NULL,'crypto','USD',NULL,NULL)")
+            c.execute("INSERT INTO tx VALUES ('wallet','base:0xab:1:in','m1',?,12200,'0xaa · 12,200 USDC on Base',NULL,NULL,'posted',?)", (dt.date.today().isoformat(), self.m._now()))
+            c.execute("INSERT INTO wallet_tx VALUES ('base:0xab:1:in','m1','base','0xab',1,9,'USDC',12200,0,?)", ('0x' + 'aa' * 20,))
+        c.close()
+        self.m.actual_copy()
+        self.assertNotIn('wallet:base:0xab:1:in', self.tx_by_import(self.fake.state()))
+        Path(self.tmp.name, 'switches.json').write_text(json.dumps({'wallet-transactions': True}))
+        self.m.actual_copy()
+        st = self.fake.state()
+        self.assertEqual(self.tx_by_import(st)['wallet:base:0xab:1:in']['amount'], 1220000)
+        self.assertEqual(sorted(a['name'] for a in st['accounts'].values()), ['Hot 4321', 'Sapphire 4321'])
+
     def test_finances_changes_follow(self):
         self.m.actual_copy()
         self.m.update({'source': 'wizard-simplefin', 'id': 'T2', 'category': 'Restaurants', 'note': 'with Ana'})

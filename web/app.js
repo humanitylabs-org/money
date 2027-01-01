@@ -82,7 +82,8 @@ const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['largest
 const SIZES = [['', 'Any size'], ['50', '$50+'], ['100', '$100+'], ['500', '$500+'], ['1000', '$1,000+']];
 function groups() {
   const cats = ['Uncategorized', ...(ov?.categories || [])];
-  const accts = [...(ov?.accounts || []), ...(ov?.local_accounts || [])].map((a) => [a.id, a.name]);
+  const wallets = ov?.wallet_transactions ? ov.manual.filter((m) => m.kind === 'evm') : [];
+  const accts = [...(ov?.accounts || []), ...(ov?.local_accounts || []), ...wallets].map((a) => [a.id, a.name]);
   const g = [
     ['show', 'Show', [['todo', 'To review'], ['all', 'Everything']]],
     ['sort', 'Sort', SORTS, true],
@@ -96,6 +97,7 @@ function groups() {
   const srcs = [['', 'Everywhere'], ['bank', 'From ' + ov?.source_name]];
   if (ov?.history) srcs.push(['import', ov.history.from_name + ' history']);
   srcs.push(['local', 'Added by you']);
+  if (wallets.length) srcs.push(['wallet', 'Crypto wallets']);
   if (srcs.length > 2) g.push(['origin', 'Source', srcs]);
   return g;
 }
@@ -233,6 +235,7 @@ function row(t, maxAbs) {
   const mc = card(t); mc.classList.add('mn-mcard'); sub.append(mc, h('span', 'mn-msub', shortAcct(t.account_name)));
   if (t.origin === 'import') sub.append(h('span', 'mn-tag import', 'History'));
   if (t.origin === 'local') sub.append(h('span', 'mn-tag local', t.added === 'hand' ? 'By hand' : 'File'));
+  if (t.chain) sub.append(h('span', 'mn-tag import', t.chain.network));
   if (t.status === 'pending') sub.append(h('span', 'mn-tag pend', 'Pending'));
   if (t.note) sub.append(h('span', 'mn-note', '✎ ' + t.note));
   nm.append(sub);
@@ -370,7 +373,8 @@ renderFilterChips();
 function openSheet(t) {
   cur = t; pick = t.category;
   el('t-merchant').textContent = t.merchant || t.description;
-  el('t-meta').textContent = [day(t.date), t.account_name, t.status === 'pending' ? 'pending' : null, 'from ' + t.origin_name].filter(Boolean).join(' · ') + (t.description && t.description !== t.merchant ? ' — ' + t.description : '');
+  el('t-meta').textContent = [day(t.date), t.account_name, t.status === 'pending' ? 'pending' : null, 'from ' + t.origin_name].filter(Boolean).join(' · ') + (!t.chain && t.description && t.description !== t.merchant ? ' — ' + t.description : '');
+  paintChain(t);
   el('t-amount').textContent = money(t.amount); el('t-amount').classList.toggle('pos', t.amount > 0);
   el('t-name').value = t.merchant || ''; el('t-note').value = t.note || ''; el('t-rule').checked = false;
   el('t-rule-text').textContent = `Always use this for “${(t.merchant || t.description || '').slice(0, 30)}”`;
@@ -382,6 +386,18 @@ function openSheet(t) {
   ctxCache = null;
   if (canReply()) api('api/transactions/context?' + new URLSearchParams({ source: t.source, id: t.id })).then((c) => { if (cur === t) ctxCache = c; }).catch(() => {});
   openDlg(el('sheet'));
+}
+/* a crypto wallet transfer: what moved where, and its page on the network's block explorer */
+function paintChain(t) {
+  const box = el('t-chain'), w = t.chain; box.replaceChildren(); box.hidden = !w;
+  if (!w) return;
+  const add = (k, v) => { const dd = h('dd'); dd.append(v); box.append(h('dt', '', k), dd); };
+  add('Amount', `${(+w.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} ${w.token} on ${w.network}`);
+  add(t.amount > 0 ? 'From' : 'To', w.address);
+  if (w.fee) add('Network fee', w.fee < 0.01 ? 'under $0.01' : `${money(w.fee)}, included`);
+  const a = h('a', '', `${w.hash.slice(0, 10)}…${w.hash.slice(-6)} on ${new URL(w.link).hostname} ↗`);
+  a.href = w.link; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  add('Transaction', a);
 }
 const closeSheet = () => closeDlg(el('sheet'));
 el('sheet').addEventListener('close', () => { cur = null; ctxCache = null; closePicker(); });
@@ -494,7 +510,7 @@ el('t-save').onclick = async () => {
   if (name && name !== t.merchant) body.merchant = name;
   if (pick && pick !== t.category) body.category = pick;
   if (pick) remember_cat(pick);
-  if (el('t-rule').checked && pick) { body.category = pick; body.make_rule = true; body.match = (t.merchant || t.description || '').slice(0, 40); }
+  if (el('t-rule').checked && pick) { body.category = pick; body.make_rule = true; body.match = t.chain ? t.chain.address : (t.merchant || t.description || '').slice(0, 40); }
   try { await api('api/update', body); closeSheet(); say(body.make_rule ? 'Saved, and future ones will match.' : 'Saved.', 'note', true); refresh(); } catch (e) { say(e.message, 'error'); }
 };
 el('t-hide').onclick = async () => {
@@ -843,6 +859,13 @@ function paintWallet(m) {
   }
   if (rows.length) { const card = h('div', 'mn-bank'); card.append(ul); box.append(card); } else box.append(h('p', 'mn-small', m.as_of ? 'No coins or tokens with a price on any network.' : 'Not read yet.'));
   const notes = [m.as_of ? `As of ${new Date(m.as_of).toLocaleString()}` : null, m.failed?.length ? `Not read this time, last good value kept: ${m.failed.join(', ')}` : null].filter(Boolean);
+  const tr = m.transfers;
+  if (tr) {
+    notes.push(`${tr.count} transaction${tr.count === 1 ? '' : 's'} from this wallet` + (tr.reading.length ? `. Still reading older ones on ${tr.reading.join(', ')}.` : '.'));
+    if (tr.not_read.length) notes.push(`Transactions not read this time, trying again at the next sync: ${tr.not_read.join(', ')}`);
+    if (tr.older_not_read.length) notes.push(`Older transactions not read yet, trying again at the next sync: ${tr.older_not_read.join(', ')}`);
+    if (tr.coins_not_read.length) notes.push(`Token transfers only, the network's own coin can't be read right now: ${tr.coins_not_read.join(', ')}`);
+  }
   for (const t of notes) box.append(h('p', 'mn-small', t));
 }
 function openManual(m) {
