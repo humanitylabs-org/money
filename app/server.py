@@ -1271,11 +1271,17 @@ def _btc_price(c):
     return cached
 
 
+def _manual_origin(kind):
+    """Where an account outside the bank connection gets its balance: read live from a wallet address, or typed in (#65)."""
+    return {'origin': 'wallet', 'origin_name': 'Live wallet'} if kind == 'evm' else {'origin': 'manual', 'origin_name': 'Manual'}
+
+
 def manual_accounts(c):
     rows = [dict(r) for r in c.execute('SELECT id,name,kind,amount,note,updated FROM manual ORDER BY name')]
     price = _btc_price(c) if any(r['kind'] == 'btc' for r in rows) else {}
     wallets = {w['id']: w for w in c.execute('SELECT id,address,data,at FROM wallet')} if any(r['kind'] == 'evm' for r in rows) else {}
     for r in rows:
+        r.update(_manual_origin(r['kind']))
         r['balance'] = round((r['amount'] or 0) * price['price'], 2) if r['kind'] == 'btc' and price.get('price') else (r['amount'] if r['kind'] != 'btc' else None)
         if r['kind'] == 'btc':
             r['btc_price'] = price.get('price')
@@ -1715,7 +1721,7 @@ def networth():
                          'balance': a['balance'], 'as_of': a['balance_at'] or hist.get('at')})
         for m in manual_accounts(c):
             if m['balance'] is not None:
-                rows.append({'name': m['name'], 'institution': 'Manual', 'origin': 'manual', 'origin_name': 'Manual', 'balance': m['balance'], 'as_of': m['updated'],
+                rows.append({'name': m['name'], 'institution': m['origin_name'], 'origin': m['origin'], 'origin_name': m['origin_name'], 'balance': m['balance'], 'as_of': m['updated'],
                              'detail': f"{m['amount']:g} BTC" if m['kind'] == 'btc' else wallet_detail(m) if m['kind'] == 'evm' else None,
                              **({'kind': 'evm', 'breakdown': m['breakdown'], 'failed': m['failed']} if m['kind'] == 'evm' else {})})
         assets = round(sum(r['balance'] for r in rows if r['balance'] > 0), 2)
@@ -3110,7 +3116,7 @@ TOOLS = [
                      'category': {'type': 'string'}, 'merchant': {'type': 'string'}, 'note': {'type': 'string'}, 'hidden': {'type': 'boolean'}, 'splits': {'type': 'array', 'items': {'type': 'object', 'properties': {'category': {'type': 'string'}, 'amount': {'type': 'number'}}}}, 'make_rule': {'type': 'boolean'}, 'match': {'type': 'string'}},
                      'required': ['source'], 'additionalProperties': False},
      'annotations': {'readOnlyHint': False, 'destructiveHint': False}},
-    {'name': 'money_net_worth', 'description': 'Net worth now (assets, liabilities, every account with where its balance comes from: bank connection, manual, or imported history) and its history (monthly imported points plus one point per day since).',
+    {'name': 'money_net_worth', 'description': 'Net worth now (assets, liabilities, every account with where its balance comes from, `origin` and `origin_name`: bank connection, wallet = a crypto wallet read live from its public address, manual = an amount the owner typed in, or imported history) and its history (monthly imported points plus one point per day since).',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}, 'annotations': {'readOnlyHint': True}},
     {'name': 'money_manual_account', 'description': "Add or update one of the owner's manual accounts (e.g. a cold-storage Bitcoin wallet): name, kind ('btc' = amount in BTC, valued at the live price; 'usd' = dollar balance), amount, optional note, id to update. Only when the owner asks; never ask for seed phrases or keys.",
      'inputSchema': {'type': 'object', 'properties': {'id': {'type': 'string'}, 'name': {'type': 'string'}, 'kind': {'type': 'string', 'enum': ['btc', 'usd']}, 'amount': {'type': 'number'}, 'note': {'type': 'string'}},

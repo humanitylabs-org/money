@@ -622,10 +622,10 @@ function paintSpending(s) {
 
 /* ---------- net worth ---------- */
 let nwRange = 'ytd', nwData = null;
-const TAG = { bank: 'bank', manual: 'manual', import: 'import' };
+const TAG = { bank: 'bank', manual: 'manual', wallet: 'wallet', import: 'import' };
 async function loadNetWorth() { await get('api/networth', paintNetWorth); }
 function acctIcon(a) {
-  if (a.origin === 'manual' && a.kind === 'evm') return h('span', 'mn-av mn-btc', 'Ξ');
+  if (a.origin === 'wallet') return h('span', 'mn-av mn-btc', 'Ξ');
   if (a.origin === 'manual') { const e = h('span', 'mn-av mn-btc', a.detail && /BTC/.test(a.detail) ? '₿' : '$'); if (!(a.detail && /BTC/.test(a.detail))) e.style.setProperty('--c', POS); return e; }
   return card({ institution: a.institution, account_name: a.name, last_four: a.last_four });
 }
@@ -647,7 +647,7 @@ function paintNetWorth(data) {
     const ul = h('ul', 'mn-accts mn-card-list');
     for (const a of list) {
       const li = h('li'); const n = h('span', 'mn-row-n');
-      const sub = h('small', ''); sub.append(h('span', 'mn-tag ' + TAG[a.origin], a.origin === 'import' ? 'History' : a.origin_name), ' ', [a.kind === 'evm' ? walletSub({ ...a, networks: [...new Set((a.breakdown || []).map((b) => b.network))], address: null }) : a.detail, a.institution !== 'Manual' ? a.institution : null, a.origin === 'import' && a.as_of ? 'as of ' + day(String(a.as_of).slice(0, 10)) : null].filter(Boolean).join(' · '));
+      const sub = h('small', ''); sub.append(h('span', 'mn-tag ' + TAG[a.origin], a.origin === 'import' ? 'History' : a.origin_name), ' ', [a.kind === 'evm' ? walletSub({ ...a, networks: [...new Set((a.breakdown || []).map((b) => b.network))], address: null }) : a.detail, a.origin === 'manual' || a.origin === 'wallet' ? null : a.institution, a.origin === 'import' && a.as_of ? 'as of ' + day(String(a.as_of).slice(0, 10)) : null].filter(Boolean).join(' · '));
       n.append(h('b', '', shortAcct(a.name)), sub);
       const right = h('span', 'mn-nwamt'); const bar = h('i'); bar.style.width = Math.max(3, Math.abs(a.balance) / max * 100) + '%';
       const bg = h('span', 'mn-abg ' + cls); bg.append(bar);
@@ -752,18 +752,21 @@ function renderAccounts() {
   }
   if (!ov.accounts.length) box.append(h('p', 'mn-empty', ov.syncing ? 'Pulling your accounts…' : 'No accounts yet.'));
   el('sec-bank').textContent = ov.source_name;
-  const mb = el('manual'); mb.replaceChildren();
-  if (ov.manual.length) {
+  const ownList = (list) => {
     const card = h('div', 'mn-bank'); const ul = h('ul', 'mn-accts');
-    for (const m of ov.manual) {
+    for (const m of list) {
       const li = h('li', 'mn-tap'); li.tabIndex = 0; li.onclick = () => openManual(m);
       const n = h('span', 'mn-row-n');
       const sub = m.kind === 'evm' ? walletSub(m) : m.kind === 'btc' ? `${(+m.amount).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC` + (m.btc_price ? ` at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : ' · price unavailable') : 'Dollars';
       n.append(h('b', '', m.name), h('small', '', sub + ' · updated ' + day(String(m.updated).slice(0, 10))));
       li.append(n, h('span', 'mn-amt pos', m.balance == null ? '—' : money(m.balance))); ul.append(li);
     }
-    card.append(ul); mb.append(card);
-  } else mb.append(h('p', 'mn-small mn-pad', 'For things no bank connection can see, like a cold-storage Bitcoin wallet.'));
+    card.append(ul); return card;
+  };
+  const wallets = ov.manual.filter((m) => m.origin === 'wallet'), typed = ov.manual.filter((m) => m.origin !== 'wallet');
+  el('wallet-sec').hidden = !wallets.length;
+  el('wallets').replaceChildren(ownList(wallets));
+  el('typed').replaceChildren(typed.length ? ownList(typed) : h('p', 'mn-small mn-pad', 'For things no bank connection can see, like a cold-storage Bitcoin wallet.'));
   const hs = el('hist-sec'); hs.replaceChildren();
   if (ov.hidden_accounts?.length) {
     hs.append(h('h3', 'mn-sec', 'Left out of Finances'));
@@ -837,6 +840,7 @@ function walletSub(m) {
 }
 function setKind(k) {
   mkind = k; el('m-kind').querySelectorAll('.mn-chip').forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
+  el('m-title').textContent = mcur ? mcur.name : k === 'evm' ? 'New crypto wallet' : 'New manual account';
   el('m-amount-lab').textContent = k === 'btc' ? 'Amount in BTC' : 'Balance in dollars';
   el('m-amount').placeholder = k === 'btc' ? '0.25' : '1000';
   el('m-amount-box').hidden = k === 'evm'; el('m-addr-box').hidden = k !== 'evm';
@@ -870,7 +874,6 @@ function paintWallet(m) {
 }
 function openManual(m) {
   mcur = m || null;
-  el('m-title').textContent = m ? m.name : 'New manual account';
   el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
   el('m-addr').value = m?.address || '';
   setKind(m ? m.kind : 'btc'); el('m-del').hidden = !m; openDlg(el('msheet'));

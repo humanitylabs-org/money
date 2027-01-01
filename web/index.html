@@ -81,8 +81,14 @@
       <section data-panel="accounts" hidden>
         <h3 class="mn-sec"><span class="mn-tag bank" id="sec-bank">SimpleFIN</span> From your banks</h3>
         <div id="accts"></div>
-        <h3 class="mn-sec"><span class="mn-tag manual">Manual</span> You update these</h3>
-        <div id="manual"></div>
+        <div id="manual">
+          <div id="wallet-sec" hidden>
+            <h3 class="mn-sec"><span class="mn-tag wallet">Live wallet</span> Read from the address on every sync</h3>
+            <div id="wallets"></div>
+          </div>
+          <h3 class="mn-sec"><span class="mn-tag manual">Manual</span> You update these</h3>
+          <div id="typed"></div>
+        </div>
         <button type="button" class="mn-btn mn-wide" id="add-manual">Add a manual account</button>
         <div id="local-sec">
           <h3 class="mn-sec"><span class="mn-tag local">Yours</span> Added by hand or from bank files</h3>
