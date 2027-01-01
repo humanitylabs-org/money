@@ -174,7 +174,8 @@ def from_logs(ch, addr, logs):
 
 
 def coin_transfers(ch, addr, start):
-    """Plain coin transfers since block start from the network's explorer -> (transfers, newest block listed, all read)."""
+    """Plain coin transfers since block start from the network's explorer -> (transfers, newest block listed, all read).
+    Coins a contract pays out (some exchange withdrawals) are not in this list."""
     url = (f"{NET[ch['id']]['coin']}?module=account&action=txlist&address={addr}&startblock={start}&endblock=999999999"
            f'&page=1&offset={EXPLORER_PAGE}&sort=asc')
     me = addr.lower()

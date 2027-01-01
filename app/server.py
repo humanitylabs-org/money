@@ -1450,7 +1450,7 @@ def _transfers_network(w, ch, st, fresh):
     """One wallet on one network: what is new (fresh), newest blocks first, then older unread ones until the time for
     this pass is up."""
     net, addr = ch['id'], w['address']
-    st = dict(st or {}, error=None, moved=False, newest=bool(st and not fresh))
+    st = dict(json.loads(json.dumps(st or {})), error=None, moved=False, newest=bool(st and not fresh))   # a copy: what fails to save stays unread
     try:
         head = final = st.get('final', 0)
         if fresh:
@@ -1515,7 +1515,7 @@ def _transfers_coin(w, ch, st, final):
             if not _transfers_save(w, ch['id'], st, found, span, final):
                 return
     except _evm.ChainError as e:
-        st['coin_error'] = str(e)[:200]
+        st['coin_error'], st['coin_more'] = str(e)[:200], False   # it goes on from coin_next at the next sync
 
 
 def wallet_transfers(force=False):

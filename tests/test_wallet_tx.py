@@ -161,6 +161,47 @@ class WalletTransactionTests(unittest.TestCase):
         self.assertIn('Base', st['coins_not_read'])   # its explorer refused: said, and the tokens still come in
         self.assertEqual((st['not_read'], st['older_not_read']), ([], []))
 
+    def test_an_explorer_that_stops_halfway_waits_for_the_next_sync(self):
+        row = {'timeStamp': str(self.net.now), 'from': CLIENT, 'to': ME, 'value': str(10 ** 18), 'isError': '0'}
+        self.net.coins = [dict(row, hash=f'0xc{i}', blockNumber=str(TIP - 9000 + i)) for i in range(4)]
+        self.m._evmtx.EXPLORER_PAGE, page = 2, self.m._evmtx.EXPLORER_PAGE
+        self.addCleanup(setattr, self.m._evmtx, 'EXPLORER_PAGE', page)
+        real, asked = self.m._evmtx.coin_transfers, []
+
+        def once(ch, addr, start):
+            if ch['id'] == 'ethereum':
+                asked.append(start)
+                if len(asked) == 2:
+                    raise self.m._evm.ChainError('429')
+                found, _, _ = real(ch, addr, start)
+                found = sorted(found, key=lambda t: t['block'])[:2]
+                return found, max([t['block'] for t in found] or [0]), len(found) < 2
+            return real(ch, addr, start)
+        self.m._evmtx.coin_transfers = once
+        self.addCleanup(setattr, self.m._evmtx, 'coin_transfers', real)
+        self.sync()
+        self.assertEqual(len(self.rows()), 2)
+        for _ in range(3):
+            self.m.wallet_transfers()   # the rounds between syncs leave it alone
+        self.assertEqual(len(asked), 2)
+        self.sync()
+        self.assertEqual(len(self.rows()), 4)
+
+    def test_what_fails_to_save_is_read_again(self):
+        self.net.send(CLIENT, ME, 10 * 10 ** 6, TIP - 900)
+        save = self.m._transfers_save
+
+        def locked(w, net, st, found=(), *a):
+            if found:
+                raise RuntimeError('database is locked')
+            return save(w, net, st, found, *a)
+        self.m._transfers_save = locked
+        self.sync()
+        self.assertEqual(self.rows(), [])
+        self.m._transfers_save = save
+        self.sync()
+        self.assertEqual([r['amount'] for r in self.rows()], [10.0])
+
     def test_naming_an_address_once_sticks_but_not_for_a_lookalike(self):
         self.net.send(CLIENT, ME, 500 * 10 ** 6, TIP - 9000)
         self.sync()
