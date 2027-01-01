@@ -193,9 +193,10 @@
           <button type="button" class="mn-chip on" data-via="tor" aria-pressed="true">Through Tor</button>
           <button type="button" class="mn-chip" data-via="own" aria-pressed="false">My own server</button>
         </div>
-        <input id="m-server" class="wz-input" aria-label="Your server's address" placeholder="http://… (Esplora) or tcp://…:50001 (Electrum)" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300" hidden>
+        <input id="m-server" class="wz-input" aria-label="Your server's address" placeholder="http://… or tcp://…:50001" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300" hidden>
       </div>
       <p class="mn-small" id="m-hint">Valued at the live Bitcoin price. Never type a seed phrase or private key here.</p>
+      <p class="mn-small mn-actual-err" id="m-err" role="alert" hidden></p>
       <div id="m-wallet" hidden></div>
       <label class="mn-lab" for="m-note">Note</label>
       <input id="m-note" class="wz-input" maxlength="200" placeholder="Optional">

@@ -58,6 +58,10 @@ function paintOverview(data) {
   const reading = ov.manual.some((m) => m.reading);
   if (ov.syncing || (btcReading && !reading)) poll = setTimeout(() => refresh(), ov.syncing ? 4000 : 0);
   else if (reading) poll = setTimeout(() => loadOverview().catch(() => {}), 4000);
+  if (btcReading && !reading && btcAsked) {   // the read he asked for is done
+    btcAsked = false; const bad = ov.manual.find((m) => m.kind === 'btcwallet' && m.error);
+    say(bad ? `${bad.name} could not be read: ${bad.error}.` : 'The Bitcoin wallet is up to date.', bad ? 'error' : 'note');
+  }
   btcReading = reading;
   const open = el('msheet').open && mcur?.kind === 'btcwallet' && ov.manual.find((m) => m.id === mcur.id);
   if (open) { mcur = open; if (mkind === 'btcwallet') paintWallet(open); }
@@ -838,13 +842,13 @@ el('actual-forget').onclick = async () => {
   try { ov = await api('api/actual/simplefin/forget', {}); say('Bank sync is back on the SimpleFIN app.', 'note'); refresh(); } catch (e) { say(e.message, 'error'); }
 };
 /* ---------- manual accounts ---------- */
-let mcur = null, mkind = 'btc', mvia = 'tor', btcReading = false;
+let mcur = null, mkind = 'btc', mvia = 'tor', btcReading = false, btcAsked = false;
 const btcAmount = (v) => `${(+v).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC`;
 /* switch finances:bitcoin-wallet (money#66): a live Bitcoin wallet in one line, and in its sheet */
 function btcState(m) {
   return m.off ? 'live reading is switched off' : m.reading ? `reading${m.looked ? `, ${m.looked} address${m.looked === 1 ? '' : 'es'} checked` : ''}…` : m.stale ? 'last known balance' : null;
 }
-const btcSub = (m) => [m.amount == null ? 'Bitcoin wallet' : btcAmount(m.amount), m.key_type === 'address' ? 'one address' : `${m.key_type} ${m.fingerprint}`, btcState(m)].filter(Boolean).join(' · ');
+const btcSub = (m) => [m.amount == null ? 'Bitcoin wallet' : btcAmount(m.amount), btcState(m), m.key_type === 'address' ? 'one address' : `${m.key_type} ${m.fingerprint}`].filter(Boolean).join(' · ');
 function paintBtc(box, m) {
   const card = h('div', 'mn-bank'), ul = h('ul', 'mn-accts'), li = h('li'), n = h('span', 'mn-row-n');
   n.append(h('b', '', m.amount == null ? 'Not read yet' : btcAmount(m.amount)), h('small', '', m.btc_price ? `at ${money(m.btc_price)}${m.price_stale ? ' (last known)' : ''}` : 'price unavailable'));
@@ -858,6 +862,8 @@ function paintBtc(box, m) {
   line(one ? 'One public address. Change from payments moves to new addresses, so the extended key is the accurate option.' : `Key saved on this Wizard: ${m.key_type} ${m.fingerprint}. It is never shown again.`);
   if (m.as_of) line(`${m.transfers.count} transaction${m.transfers.count === 1 ? '' : 's'} from this wallet.`);
 }
+/* what is wrong with the key or server, right in the sheet: the status line is behind it. A pasted secret doesn't stay on screen. */
+function btcError(text) { el('m-err').textContent = text; el('m-err').hidden = !text; if (/seed phrase or private key/.test(text)) el('m-key').value = ''; }
 function setVia(v) {
   mvia = v; el('m-server').hidden = v !== 'own';
   el('m-via').querySelectorAll('.mn-chip').forEach((b) => { b.classList.toggle('on', b.dataset.via === v); b.setAttribute('aria-pressed', b.dataset.via === v ? 'true' : 'false'); });
@@ -873,7 +879,7 @@ function walletSub(m) {
 }
 function setKind(k) {
   mkind = k; el('m-kind').querySelectorAll('.mn-chip').forEach((b) => b.classList.toggle('on', b.dataset.kind === k));
-  const live = k === 'btcwallet';
+  const live = k === 'btcwallet'; btcError('');
   el('m-title').textContent = mcur ? mcur.name : k === 'evm' ? 'New crypto wallet' : live ? 'New live Bitcoin wallet' : 'New manual account';
   el('m-amount-lab').textContent = k === 'btc' ? 'Amount in BTC' : 'Balance in dollars';
   el('m-amount').placeholder = k === 'btc' ? '0.25' : '1000';
@@ -928,18 +934,19 @@ el('m-save').onclick = async () => {
     if (mkind === 'evm') { body.address = el('m-addr').value.trim(); say('Reading the wallet on every network…', 'note'); }
     else if (mkind === 'btcwallet') {
       body.key = el('m-key').value.trim(); body.server = mvia === 'own' ? el('m-server').value.trim() : '';
-      if (mvia === 'own' && !body.server) { say("Type your server's address, or pick Through Tor.", 'error'); return; }
+      if (mvia === 'own' && !body.server) throw new Error("Type your server's address, or pick Through Tor.");
     } else body.amount = el('m-amount').value.replace(/,/g, '');
     const r = await api('api/manual', body);
-    el('m-key').value = '';
+    el('m-key').value = ''; btcAsked ||= !!r.reading;
     closeManual(); say(r.reading ? 'Saved. Reading the wallet now; its balance shows here when it is done.' : r.failed?.length ? `Saved. Not read this time: ${r.failed.join(', ')}.` : 'Saved.', 'note'); refresh();
-  } catch (e) { say(e.message, 'error'); }
+  } catch (e) { say(e.message, 'error'); if (mkind === 'btcwallet') btcError(e.message); }
 };
 el('m-refresh').onclick = async () => {
   if (!mcur) return;
   const b = el('m-refresh'); b.disabled = true; b.textContent = 'Reading…';
   try {
     const r = await api(`api/manual/${mcur.id}/refresh`, {});
+    btcAsked ||= !!r.reading;
     say(r.reading ? 'Reading the wallet now.' : r.failed?.length ? `Updated. Not read this time: ${r.failed.join(', ')}.` : 'Updated.', 'note');
     await refresh(); const m = ov.manual.find((x) => x.id === mcur?.id); if (m) { mcur = m; paintWallet(m); }
   } catch (e) { say(e.message, 'error'); } finally { b.disabled = false; b.textContent = 'Refresh'; }

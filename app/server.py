@@ -1674,6 +1674,8 @@ def btc_detail(m):
     text += f' · Bitcoin wallet, {what}'
     if m['addresses'] is not None and m['key_type'] != 'address':
         text += f", {m['addresses']} address{'' if m['addresses'] == 1 else 'es'} used"
+    if m['as_of'] is None and m['amount'] is not None:
+        text += ' · typed in, not read live yet'
     if m['stale']:
         text += ' · last known balance: ' + (m['error'] or 'live reading is switched off')
     return text + (f" · as of {m['as_of']}" if m['as_of'] else '')

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 GAP = 20             # unused addresses in a row that end a chain (the wallets' standard)
 TOR_WORKERS = 4      # addresses looked up at once, each on its own Tor circuit
 TOR_PAUSE = (0.3, 2.0)   # seconds, picked at random before each look-up
-TIMEOUT = 60         # a first request also waits for Tor to wake up
+TIMEOUT = 30         # seconds without an answer; a stuck Tor circuit is given up and another one tried
 MAX_ANSWER = 16 << 20
 MAX_PAGES = 40       # of 25 payments per address and read
 # Public Esplora servers, onion addresses only: the name itself proves the server, and nothing leaves the Tor network.
