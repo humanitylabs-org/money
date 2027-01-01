@@ -860,6 +860,7 @@ function paintBtc(box, m) {
   else if (m.error) line(`Not up to date: ${m.error}. ${m.amount == null ? 'Nothing read yet' : 'This is the last good balance'}; trying again within half an hour.`, ' mn-actual-err');
   if (m.as_of) line(`As of ${new Date(m.as_of).toLocaleString()}${one || used == null ? '' : ` · ${used} address${used === 1 ? '' : 'es'} used`}`);
   line(one ? 'One public address. Change from payments moves to new addresses, so the extended key is the accurate option.' : `Key saved on this Wizard: ${m.key_type} ${m.fingerprint}. It is never shown again.`);
+  if (m.payments_waiting) line('New payments show here once the Bitcoin price of that moment can be read; trying again within half an hour.');
   if (m.as_of) line(`${m.transfers.count} transaction${m.transfers.count === 1 ? '' : 's'} from this wallet.`);
 }
 /* what is wrong with the key or server, right in the sheet: the status line is behind it. A pasted secret doesn't stay on screen. */

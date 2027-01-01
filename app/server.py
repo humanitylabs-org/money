@@ -1388,7 +1388,7 @@ def _wallet_context(c):
         return {'payees': {}, 'own_addresses': set(), 'transfer': None}
     payees = {}
     for r in c.execute("""SELECT w.other, e.merchant FROM edits e JOIN wallet_tx w ON w.id=e.id
-                          WHERE e.source IN ('wallet','bitcoin') AND e.merchant IS NOT NULL ORDER BY e.at, e.rowid"""):
+                          WHERE e.source IN ('wallet','bitcoin') AND e.merchant IS NOT NULL AND w.other IS NOT NULL ORDER BY e.at, e.rowid"""):
         if r['merchant'] != _evm.short(r['other']):
             payees[r['other']] = r['merchant']
     own = {r[0].lower() for r in c.execute('SELECT address FROM wallet')}
@@ -1664,6 +1664,7 @@ def _btc_status(c, mid):
             'addresses': d.get('addresses'), 'as_of': d.get('at'), 'off': not on,
             'stale': bool(d.get('error')) or not on, 'error': d.get('error'),
             'reading': on and (mid in BTC_READING or d.get('next', 0) <= time.time()), 'looked': BTC_READING.get(mid, 0),
+            'payments_waiting': bool(d.get('waiting')),
             'transfers': {'count': count, 'reading': [], 'not_read': [], 'older_not_read': [], 'coins_not_read': []}}
 
 
@@ -1720,9 +1721,12 @@ def _btc_save(body):
                 c.execute('DELETE FROM wallet WHERE id=?', (mid,))
                 if not same:
                     _transfers_forget(c, mid)
-                if w or srv != old['server']:
-                    data = json.loads(old['data']) if same else {'since': int(time.time()) - TRANSFERS_DAYS * 86400}
-                    data.update(next=0, error=None, pins={})
+                data = json.loads(old['data']) if same else {'since': int(time.time()) - TRANSFERS_DAYS * 86400}
+                again = bool(w) or srv != old['server'] or bool(data.get('error'))   # saving after a failed read tries again
+                if again:
+                    if w or srv != old['server'] or data.get('new_certificate'):   # he accepts the one his server has now
+                        data['pins'] = {}
+                    data.update(next=0, error=None, new_certificate=False)
                     if w and same and old['key'] != w.text:
                         data.pop('seen', None)   # the same key written another way can have other addresses
                     key, label = (w.text, w.label) if w else (old['key'], old['label'])
@@ -1731,7 +1735,7 @@ def _btc_save(body):
         finally:
             c.close()
     BTC_KICK.set()
-    return {'ok': True, 'id': mid, 'fingerprint': fp, 'reading': bool(w) or srv != old['server']}
+    return {'ok': True, 'id': mid, 'fingerprint': fp, 'reading': again}
 
 
 def btc_refresh(mid):
@@ -1767,7 +1771,8 @@ def _btc_prices(stamps):
 
 
 def _btc_store(w, got, prices):
-    """One read's balance and payments, in one step. False when the wallet was removed or changed meanwhile."""
+    """One read's balance and payments, in one step. prices None = they could not be read: the balance counts, and the
+    payments wait for the next read. False when the wallet was removed or changed meanwhile."""
     now, mid = _now(), w['id']
     with LOCK:
         c = db()
@@ -1779,6 +1784,16 @@ def _btc_store(w, got, prices):
                 c.execute("INSERT OR REPLACE INTO accounts VALUES ('bitcoin',?,'Bitcoin wallet',?,NULL,'crypto','USD',NULL,NULL)", (mid, row['name']))
                 if not _transfer_category(c):
                     c.execute("INSERT OR IGNORE INTO categories(name,pos,kind) VALUES ('Transfer', (SELECT COALESCE(MAX(pos),0)+1 FROM categories), 'transfer')")
+                c.execute('UPDATE manual SET amount=?, updated=? WHERE id=?', (got['sats'] / 1e8, now, mid))
+                data = dict(json.loads(row['data']), at=now, error=None, next=time.time() + random.uniform(*BTC_HOURS) * 3600,
+                            addresses=got['addresses'], pins=w['pins'], waiting=prices is None)
+                if prices is None:
+                    data['next'] = time.time() + BTC_RETRY   # `seen` stays as it was, so the same addresses are read again
+                else:
+                    data['seen'] = got['seen']
+                c.execute('UPDATE btc_wallet SET data=? WHERE id=?', (json.dumps(data), mid))
+                if prices is None:
+                    return True
                 ids = set()
                 for t in got['payments']:
                     tid = f"bitcoin:{t['txid']}:{w['fp']}:{'out' if t['out'] else 'in'}"
@@ -1802,16 +1817,12 @@ def _btc_store(w, got, prices):
                     if tid not in ids:   # every read looks at unconfirmed payments again: this one was replaced or dropped
                         c.execute("DELETE FROM tx WHERE source='bitcoin' AND id=?", (tid,))
                         c.execute('DELETE FROM wallet_tx WHERE id=?', (tid,))
-                c.execute('UPDATE manual SET amount=?, updated=? WHERE id=?', (got['sats'] / 1e8, now, mid))
-                data = dict(json.loads(row['data']), at=now, error=None, next=time.time() + random.uniform(*BTC_HOURS) * 3600,
-                            addresses=got['addresses'], seen=got['seen'], pins=w['pins'])
-                c.execute('UPDATE btc_wallet SET data=? WHERE id=?', (json.dumps(data), mid))
                 return True
         finally:
             c.close()
 
 
-def _btc_failed(mid, why):
+def _btc_failed(mid, why, **more):
     """Keep the last good balance, and say why it is not newer."""
     with LOCK:
         c = db()
@@ -1819,7 +1830,7 @@ def _btc_failed(mid, why):
             with c:
                 r = c.execute('SELECT data FROM btc_wallet WHERE id=?', (mid,)).fetchone()
                 if r:
-                    c.execute('UPDATE btc_wallet SET data=? WHERE id=?', (json.dumps(dict(json.loads(r['data']), error=why, next=time.time() + BTC_RETRY)), mid))
+                    c.execute('UPDATE btc_wallet SET data=? WHERE id=?', (json.dumps(dict(json.loads(r['data']), error=why, next=time.time() + BTC_RETRY, **more)), mid))
         finally:
             c.close()
 
@@ -1853,12 +1864,12 @@ def _btc_read(mid):
         try:
             prices = _btc_prices([t['ts'] for t in new]) if new else {}
         except (OSError, ValueError, KeyError, IndexError, TypeError):
-            raise _btc.LookupFailed('the Bitcoin price at the time of a payment could not be read') from None
-        return len(new) if _btc_store(w, got, prices) else 0
+            prices = None
+        return len(new) if _btc_store(w, got, prices) and prices else 0
     except _btc.Stopped:
         return 0
     except _btc.LookupFailed as e:
-        _btc_failed(mid, str(e))
+        _btc_failed(mid, str(e), new_certificate=isinstance(e, _btc.NewCertificate))
     except Exception as e:  # noqa: BLE001 - only the kind of error: its text could carry an address
         _btc_failed(mid, f'something went wrong ({type(e).__name__})')
     finally:

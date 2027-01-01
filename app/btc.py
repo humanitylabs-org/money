@@ -39,6 +39,10 @@ class LookupFailed(Exception):
     """Why a look-up did not work, in plain words."""
 
 
+class NewCertificate(LookupFailed):
+    """His own server shows another certificate than before: only he can say whether that is right."""
+
+
 class TorDown(LookupFailed):
     """The Tor beside Finances does not answer: no server is worth trying."""
 
@@ -460,13 +464,15 @@ def _open(host, port, tor=None, timeout=TIMEOUT):
 
 def _own(srv, tor, pins):
     """A connection to his own server. Home servers mostly have a self-signed certificate: the first one seen is remembered
-    in `pins`, and a different one later is refused."""
+    in `pins`, and a different one later is refused. So is a self-signed one where a properly signed one was before."""
     via = tor if srv['host'].endswith('.onion') else None
     s = _open(srv['host'], srv['port'], via)
     if not srv['tls']:
         return s
     try:
-        return ssl.create_default_context().wrap_socket(s, server_hostname=srv['host'])
+        s = ssl.create_default_context().wrap_socket(s, server_hostname=srv['host'])
+        pins[srv['text']] = 'verified'
+        return s
     except ssl.SSLCertVerificationError:
         s.close()
     except OSError:
@@ -481,7 +487,7 @@ def _own(srv, tor, pins):
     seen = hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
     if pins.setdefault(srv['text'], seen) != seen:
         s.close()
-        raise LookupFailed(f"your server {srv['host']} has a new certificate. If you changed it, save the server address again")
+        raise NewCertificate(f"your server {srv['host']} has a new certificate. If you changed it, tap Save here to accept it")
     return s
 
 
@@ -715,10 +721,10 @@ def payment(t, own):
     gone = sorted((o for o in t['outs'] if o[0] not in own and o[1] > 0), key=lambda o: -o[1])
     fee = t['fee'] if len(mine) == len(t['ins']) else 0   # in a shared transaction nobody can say who paid the fee
     net = sum(mine) - back - fee
-    if not gone or net == 0:
-        return None
     if net < 0:   # a shared transaction that paid him more than he put in
         return {'out': False, 'sats': -net, 'fee': 0, 'other': None, 'more': 0}
+    if not gone or net == 0:
+        return None
     return {'out': True, 'sats': net, 'fee': fee, 'other': address_of(gone[0][0]), 'more': len(gone) - 1}
 
 

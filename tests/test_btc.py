@@ -5,9 +5,12 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import socketserver
 import sqlite3
+import ssl
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -15,6 +18,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from test_alerts import load
 
@@ -415,6 +419,86 @@ class BtcWalletTests(unittest.TestCase):
         self.read()
         self.assertEqual((self.chain.hosts, self.account()['amount']), ([], 0.3999))
         self.assertIn('your server 127.0.0.1 does not answer', self.account()['error'])
+
+    def test_a_payment_without_an_address_can_be_named(self):
+        self.chain.tx([], [(addr(0, 0), 2_000_000)])   # newly mined: nobody sent it
+        self.add(); self.read()
+        r, = self.rows()
+        self.m.update({'source': r['source'], 'id': r['id'], 'merchant': 'Mining pool'})
+        self.assertEqual((r['chain']['address'], self.rows()[0]['merchant'], self.m.overview()['to_review']), (None, 'Mining pool', 1))
+
+    def test_paid_through_a_shared_transaction(self):
+        pay, sent = self.history()
+        stranger = self.chain.tx([], [(SHOP, 5_000_000)], 100 * DAY)
+        self.chain.tx([(sent, 1), (stranger, 0)], [(addr(0, 1), 44_980_000)], DAY)   # he put coins in, and got more back
+        self.add(); self.read()
+        self.assertEqual((self.rows()[0]['amount'], self.account()['amount']), (2495.0, 0.4498))
+
+    def test_without_past_prices_the_balance_counts_and_payments_wait(self):
+        self.history()
+        prices, self.m._btc_prices = self.m._btc_prices, lambda stamps: (_ for _ in ()).throw(OSError())
+        mid = self.add(); self.read()
+        a = self.account()
+        self.assertEqual((a['amount'], a['stale'], a['payments_waiting'], self.rows()), (0.3999, False, True, []))
+        self.m._btc_prices = prices
+        self.read(mid)
+        self.assertEqual((len(self.rows()), self.account()['payments_waiting']), (2, False))
+
+    @unittest.skipUnless(shutil.which('openssl'), 'needs openssl')
+    def test_own_server_with_its_own_certificate(self):
+        def certificate():
+            f = Path(self.tmp.name, f'cert{time.time_ns()}.pem')
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                            '-keyout', f, '-out', f'{f}.crt'], check=True, capture_output=True)
+            f.write_bytes(f.read_bytes() + Path(f'{f}.crt').read_bytes())
+            return f
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        first = certificate()
+        ctx.load_cert_chain(first)
+
+        class Web(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def get_request(self):
+                s, a = super().get_request()
+                return ctx.wrap_socket(s, server_side=True, do_handshake_on_connect=False), a
+
+            def handle_error(self, *a):   # a refused certificate ends the handshake
+                pass
+        chain = self.chain
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                b = json.dumps(chain.esplora(self.path)).encode()
+                self.send_response(200); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+        web = Web(('127.0.0.1', 0), Page)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.server_close); self.addCleanup(web.shutdown)
+        self.history()
+        server = f'https://127.0.0.1:{web.server_address[1]}'
+        mid = self.add(server=server); self.read(); self.read(mid)   # self-signed: remembered, and fine again
+        self.assertEqual((self.account()['error'], self.account()['amount']), (None, 0.3999))
+        ctx.load_cert_chain(certificate())
+        self.read(mid)
+        self.assertIn('has a new certificate', self.account()['error'])
+        self.assertEqual(self.account()['amount'], 0.3999)
+        self.read(mid)
+        self.assertIn('has a new certificate', self.account()['error'])   # trying again alone never accepts it
+        self.assertTrue(self.m.manual_save({'id': mid, 'kind': 'btcwallet', 'server': server})['reading'])   # he does
+        self.read()
+        self.assertIsNone(self.account()['error'])
+        # a properly signed certificate before, a self-signed one now: refused too
+        pins = {}
+        trusted = ssl.create_default_context
+        with mock.patch.object(ssl, 'create_default_context', lambda: trusted(cafile=f'{first}.crt')):
+            ctx.load_cert_chain(first)
+            btc._own(btc.server(server), None, pins).close()
+        self.assertEqual(list(pins.values()), ['verified'])
+        with self.assertRaises(btc.NewCertificate):
+            btc._own(btc.server(server), None, pins)
 
     def test_converting_a_typed_account_keeps_its_id(self):
         self.history()
