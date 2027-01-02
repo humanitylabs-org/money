@@ -91,7 +91,7 @@ const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['largest
 const SIZES = [['', 'Any size'], ['50', '$50+'], ['100', '$100+'], ['500', '$500+'], ['1000', '$1,000+']];
 function groups() {
   const cats = ['Uncategorized', ...(ov?.categories || [])];
-  const wallets = (ov?.manual || []).filter((m) => m.kind === 'evm' || (m.kind === 'btcwallet' && ov.bitcoin_wallet));
+  const wallets = (ov?.manual || []).filter((m) => m.kind === 'evm' || m.kind === 'btcwallet');
   const accts = [...(ov?.accounts || []), ...(ov?.local_accounts || []), ...wallets].map((a) => [a.id, a.name]);
   const g = [
     ['show', 'Show', [['todo', 'To review'], ['all', 'Everything']]],
@@ -844,9 +844,9 @@ el('actual-forget').onclick = async () => {
 /* ---------- manual accounts ---------- */
 let mcur = null, mkind = 'btc', mvia = 'tor', btcReading = false, btcAsked = false;
 const btcAmount = (v) => `${(+v).toLocaleString(undefined, { maximumFractionDigits: 8 })} BTC`;
-/* switch finances:bitcoin-wallet (money#66): a live Bitcoin wallet in one line, and in its sheet */
+/* money#66: a live Bitcoin wallet in one line, and in its sheet */
 function btcState(m) {
-  return m.off ? 'live reading is switched off' : m.reading ? `reading${m.looked ? `, ${m.looked} address${m.looked === 1 ? '' : 'es'} checked` : ''}…` : m.stale ? 'last known balance' : null;
+  return m.off ? 'live reading is paused' : m.reading ? `reading${m.looked ? `, ${m.looked} address${m.looked === 1 ? '' : 'es'} checked` : ''}…` : m.stale ? 'last known balance' : null;
 }
 const btcSub = (m) => [m.amount == null ? 'Bitcoin wallet' : btcAmount(m.amount), btcState(m), m.key_type === 'address' ? 'one address' : `${m.key_type} ${m.fingerprint}`].filter(Boolean).join(' · ');
 function paintBtc(box, m) {
@@ -856,7 +856,7 @@ function paintBtc(box, m) {
   const one = m.key_type === 'address', used = m.addresses;
   const line = (t, cls) => box.append(h('p', 'mn-small' + (cls || ''), t));
   if (m.reading) line(`Reading it ${m.via === 'Tor' ? 'through Tor, spread out so its addresses don\'t arrive together. This takes a few minutes' : 'from your own server'}${m.looked ? ` (${m.looked} checked so far)` : ''}. You can close this.`);
-  else if (m.off) line('Live reading is switched off, so this is the last known balance.');
+  else if (m.off) line('Live reading is paused, so this is the last known balance. Tap Save to start it again.');
   else if (m.error) line(`Not up to date: ${m.error}. ${m.amount == null ? 'Nothing read yet' : 'This is the last good balance'}; trying again within half an hour.`, ' mn-actual-err');
   if (m.as_of) line(`As of ${new Date(m.as_of).toLocaleString()}${one || used == null ? '' : ` · ${used} address${used === 1 ? '' : 'es'} used`}`);
   line(one ? 'One public address. Change from payments moves to new addresses, so the extended key is the accurate option.' : `Key saved on this Wizard: ${m.key_type} ${m.fingerprint}. It is never shown again.`);
@@ -921,7 +921,6 @@ function openManual(m) {
   el('m-name').value = m ? m.name : ''; el('m-amount').value = m && m.kind !== 'evm' && m.kind !== 'btcwallet' ? m.amount : ''; el('m-note').value = m ? (m.note || '') : '';
   el('m-addr').value = m?.address || '';
   el('m-key').value = ''; el('m-server').value = m?.server || ''; mvia = m?.server ? 'own' : 'tor';
-  el('m-kind-btcwallet').hidden = !ov?.bitcoin_wallet && m?.kind !== 'btcwallet';
   setKind(m ? m.kind : 'btc'); el('m-del').hidden = !m; openDlg(el('msheet'));
 }
 const closeManual = () => closeDlg(el('msheet'));

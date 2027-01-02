@@ -811,5 +811,5 @@ html[data-color-scheme="light"] { --pos: color-mix(in oklch, var(--wz-success, v
 .mn-chain dd { margin: 0; overflow-wrap: anywhere; }
 .mn-chain a { color: var(--accent); }
 
-/* switch finances:bitcoin-wallet (money#66): the key field shows a whole key, not one line of it */
+/* money#66: the key field shows a whole key, not one line of it */
 .mn-dlg textarea.wz-input { height: auto; min-height: 78px; padding-block: 10px; resize: none; line-height: 1.35; overflow-wrap: anywhere; }
