@@ -44,6 +44,18 @@ ${mode === 'standalone' ? `<script>${themeClient}</script>` : ''}<script>${sheet
 <body><div id="behind" style="position:fixed;inset:0;z-index:0;overflow:hidden">${loud}</div>${body}</body></html>`;
 };
 
+// The × is a gradient, and where it crosses a 256px raster tile Chrome may dither it one shade of 255
+// differently between two shots. Anything seen through it is far more than that.
+const sameToOneShade = (page, a, b) => page.evaluate(async pngs => {
+  const [p, q] = await Promise.all(pngs.map(async png => {
+    const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob());
+    const c = new OffscreenCanvas(img.width, img.height).getContext('2d');
+    c.drawImage(img, 0, 0);
+    return c.getImageData(0, 0, img.width, img.height).data;
+  }));
+  return p.length === q.length && p.every((v, i) => Math.abs(v - q[i]) <= 1);
+}, [a.toString('base64'), b.toString('base64')]);
+
 (async () => {
   assert(dialogs.length >= 5, `found the app's sheets: ${dialogs}`);
   const launch = {headless: true, args: ['--no-sandbox']};
@@ -77,7 +89,7 @@ ${mode === 'standalone' ? `<script>${themeClient}</script>` : ''}<script>${sheet
         const x = await page.locator(`#${id} > .wz-sheet-x`).boundingBox(); assert(x && x.width >= 30, `${id} close button`);
         const xclip = {x: x.x + x.width / 2 - 11, y: x.y + x.height / 2 - 11, width: 22, height: 22};
         await page.evaluate(() => { document.getElementById('behind').style.visibility = 'hidden'; });
-        const xOpaque = (await shot(xclip, `#${id} .qa-under`, true)).equals(await shot(xclip, `#${id} .qa-under`, false));
+        const xOpaque = await sameToOneShade(page, await shot(xclip, `#${id} .qa-under`, true), await shot(xclip, `#${id} .qa-under`, false));
         await page.evaluate(() => { document.getElementById('behind').style.visibility = 'visible'; });
         const bg = await d.evaluate(e => getComputedStyle(e).backgroundColor);
         results.push({view: viewport.width, mode, skin, id, sheetOpaque, xOpaque, bg});
