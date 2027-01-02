@@ -627,7 +627,10 @@ class BtcWalletTests(unittest.TestCase):
         real = self.chain.esplora
 
         def once(path):
-            self.m.manual_delete(mid)
+            try:
+                self.m.manual_delete(mid)
+            except self.m.Problem:
+                pass   # another worker's request got there first
             return real(path)
         self.chain.esplora = once
         self.read()
