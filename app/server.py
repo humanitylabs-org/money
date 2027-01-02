@@ -772,7 +772,7 @@ def transactions(args, c=None):
     c = c or db()
     try:
         src = active_source(c)
-        # hand-added, bank-file and (switches wallet-transactions, bitcoin-wallet) crypto wallet rows sit beside the bank's
+        # hand-added, bank-file and crypto wallet rows (Bitcoin ones with switch bitcoin-wallet) sit beside the bank's
         shown = [src, 'import', 'local', *wallet_sources()]
         q, p = [SELECT + f" WHERE t.source IN ({','.join('?' * len(shown))})"], shown
         if args.get('origin') == 'bank':
@@ -1303,8 +1303,7 @@ def manual_accounts(c):
             r['as_of'] = data.get('at')
             r['failed'] = _evm.failed_names(data)
             r['networks'] = sorted({b['network'] for b in r['breakdown']})
-            if switch_on('wallet-transactions'):
-                r['transfers'] = _transfers_status(c, r['id'])
+            r['transfers'] = _transfers_status(c, r['id'])
     return rows
 
 
@@ -1359,12 +1358,12 @@ def wallet_refresh(mid=None):
     return {'ok': True, 'wallets': done}
 
 
-# ---- crypto wallet transactions (#62, switch wallet-transactions): transfers in and out of each tracked wallet ----
+# ---- crypto wallet transactions (#62, on for everyone): transfers in and out of each tracked wallet ----
 # Rows live in tx/accounts under source 'wallet', so review, categories, rules, spending and the inbox treat them like a
 # bank's. Per wallet and network, `wallet_sync` keeps the blocks still unread as ranges, newest read first: a payment
 # made today shows at once while the 90 days before it fill in, and a network that fails just leaves its range unread for
 # the next sync. Blocks too new to be final are read again every time; what is found there shows as pending.
-WALLET_SOURCES = {'wallet': 'wallet-transactions', 'bitcoin': 'bitcoin-wallet'}   # tx source -> the switch that shows it
+WALLET_SOURCES = {'wallet': None, 'bitcoin': 'bitcoin-wallet'}   # tx source -> the switch that shows it, None = always shown
 TRANSFERS_DAYS = 90
 TRANSFERS_SECONDS = 20       # of older blocks per network and pass; an unfinished backfill goes on in the next pass
 TRANSFERS_PAUSE = 0.2        # between requests to a public node, which answer 429 when asked too fast
@@ -1375,7 +1374,7 @@ EXCHANGE_RE = re.compile(r'\b(coinbase|binance|kraken|bitstamp|bitfinex|gemini|o
 
 
 def wallet_sources():
-    return [src for src, switch in WALLET_SOURCES.items() if switch_on(switch)]
+    return [src for src, switch in WALLET_SOURCES.items() if not switch or switch_on(switch)]
 
 
 def _coins(v):
@@ -1384,8 +1383,6 @@ def _coins(v):
 
 def _wallet_context(c):
     """For _view: the names he gave addresses, the addresses that are his own, and his category for moved money."""
-    if not wallet_sources():
-        return {'payees': {}, 'own_addresses': set(), 'transfer': None}
     payees = {}
     for r in c.execute("""SELECT w.other, e.merchant FROM edits e JOIN wallet_tx w ON w.id=e.id
                           WHERE e.source IN ('wallet','bitcoin') AND e.merchant IS NOT NULL AND w.other IS NOT NULL ORDER BY e.at, e.rowid"""):
@@ -1431,14 +1428,14 @@ def _transfers_unfinished(st):
 
 def _transfers_save(w, net, st, found=(), span=None, final=0):
     """Store what one read found, and what is left to read, in one step. span = the blocks it covered: a pending row in
-    them that wasn't found again was dropped by the network. False when the wallet or the switch is gone."""
+    them that wasn't found again was dropped by the network. False when the wallet is gone."""
     now = _now()
     with LOCK:
         c = db()
         try:
             with c:
                 row = c.execute("SELECT m.name FROM manual m JOIN wallet w ON w.id=m.id WHERE m.id=? AND w.address=?", (w['id'], w['address'])).fetchone()
-                if not row or not switch_on('wallet-transactions'):
+                if not row:
                     return False
                 c.execute("INSERT OR REPLACE INTO accounts VALUES ('wallet',?,'Crypto wallet',?,NULL,'crypto','USD',NULL,NULL)", (w['id'], row['name']))
                 if not _transfer_category(c):
@@ -1555,7 +1552,7 @@ def manual_refresh(mid):
 def wallet_transfers(force=False):
     """Read what is due: everything on a sync, otherwise only new wallets and unfinished backfills. Returns how
     many networks were due."""
-    if not switch_on('wallet-transactions') or not TRANSFERS_LOCK.acquire(blocking=False):
+    if not TRANSFERS_LOCK.acquire(blocking=False):
         return 0
     try:
         count = "SELECT COUNT(*) FROM tx WHERE source='wallet'"
@@ -2325,8 +2322,8 @@ def _check_alerts(post, now):
         problems = attention(c, src, allaccts, visible)
         since = (dt.datetime.fromtimestamp(now, dt.timezone.utc).date() - dt.timedelta(days=ALERT_DAYS)).isoformat()
         rows = transactions({'from': since, 'origin': 'bank', 'direction': 'out', 'min_abs': cfg['large'], 'limit': 200}, c)['transactions']
-        if wallet_sources():   # a wallet's large payments in count too: no bank tells him about those
-            rows += transactions({'from': since, 'origin': 'wallet', 'min_abs': cfg['large'], 'limit': 200}, c)['transactions']
+        # a wallet's large payments in count too: no bank tells him about those
+        rows += transactions({'from': since, 'origin': 'wallet', 'min_abs': cfg['large'], 'limit': 200}, c)['transactions']
         kinds = _kinds(c)
         cur = {a['id']: a['currency'] for a in allaccts}
     finally:
@@ -2440,8 +2437,6 @@ def overview():
     finally:
         c.close()
     out['local_accounts'] = local_accounts()
-    if switch_on('wallet-transactions'):
-        out['wallet_transactions'] = True
     if switch_on('bitcoin-wallet'):
         out['bitcoin_wallet'] = True
     out['actual'] = actual_status()
@@ -3468,7 +3463,7 @@ def _tools():
             if switch_on('bitcoin-wallet'):
                 t['description'] += (" A Bitcoin wallet read live from its watch-only key (kind btcwallet in money_overview.manual) is set up and changed"
                                      " only by the owner, on the account's own screen; never ask for its key.")
-        if t['name'] == 'money_transactions' and wallet_sources():
+        if t['name'] == 'money_transactions':
             t = json.loads(json.dumps(t))
             t['description'] += (" origin wallet = transfers in and out of his tracked crypto wallets, in dollars at the time; each row's chain says"
                                  " network, token, amount, network fee, the other address and the explorer link.")
@@ -3725,10 +3720,6 @@ from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
 SWITCHES = [
-    {'id': 'wallet-transactions', 'name': 'Crypto wallet transactions', 'default': False, 'reason': 'experimental',
-     'description': 'Payments in and out of your tracked crypto wallets show up as transactions to review, like a bank account. '
-                    'The first time it reads the last 90 days.',
-     'issues': ['humanitylabs-org/money#62']},
     {'id': 'bitcoin-wallet', 'name': 'Live Bitcoin wallet', 'default': False, 'reason': 'personal-data',
      'description': 'Read a Bitcoin cold wallet live from its watch-only key, with its payments to review. Looks up its addresses through Tor '
                     'or your own server.',
@@ -3736,7 +3727,7 @@ SWITCHES = [
                'to': 'mempool.space, mempool.emzy.de or blockstream.info through Tor, or only your own server when you enter one'},
      'issues': ['humanitylabs-org/money#66']},
 ]
-RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets'}   # now on for everyone (#29, #38, #57); stored values are cleared at start
+RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets', 'wallet-transactions'}   # now on for everyone (#29, #38, #57, #62); stored values are cleared at start
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
 _SW_LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}

@@ -1,4 +1,4 @@
-"""Transfers in and out of a public EVM wallet address (issue #62, switch wallet-transactions).
+"""Transfers in and out of a public EVM wallet address (issue #62).
 
 Keyless, like evm.py: ERC-20 Transfer logs of the same known tokens from public RPCs (the dependable path), plus coin
 transfers from logs on networks that write them (Polygon, zkSync) and from a keyless explorer elsewhere. Public nodes

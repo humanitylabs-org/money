@@ -1,4 +1,4 @@
-"""Crypto wallet transactions (#62, switch wallet-transactions): transfers in and out of tracked wallets, in review."""
+"""Crypto wallet transactions (#62): transfers in and out of tracked wallets, in review."""
 import datetime as dt
 import json
 import re
@@ -92,14 +92,10 @@ class WalletTransactionTests(unittest.TestCase):
         self.net = self.m._evm.http_json = Chains()
         self.posts = []
         self.m.notify_owner = lambda title, message, *a, **k: self.posts.append((title, message)) or True
-        self.switch(True)
         self.mid = self.m.manual_save({'name': 'Hot wallet', 'kind': 'evm', 'address': ME})['id']
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def switch(self, on):
-        Path(self.tmp.name, 'switches.json').write_text(json.dumps({'wallet-transactions': on}))
 
     def rows(self, **args):
         return self.m.transactions({'origin': 'wallet', **args})['transactions']
@@ -107,22 +103,18 @@ class WalletTransactionTests(unittest.TestCase):
     def sync(self):
         return self.m.wallet_transfers(True)
 
-    def test_off_by_default_and_off_changes_nothing(self):
-        sw = next(s for s in self.m.switches_doc()['switches'] if s['id'] == 'wallet-transactions')
-        self.assertEqual((sw['default'], sw['reason'], sw['issues']), (False, 'experimental', ['humanitylabs-org/money#62']))
+    def test_no_switch_and_a_stored_off_is_cleared(self):
+        self.assertNotIn('wallet-transactions', [s['id'] for s in self.m.switches_doc()['switches']])
+        saved = Path(self.tmp.name, 'switches.json')
+        saved.write_text(json.dumps({'wallet-transactions': False, 'bitcoin-wallet': True}))
         self.net.send(CLIENT, ME, 12_200 * 10 ** 6, TIP - 5000)
         self.sync()
         self.assertEqual(self.m.overview()['to_review'], 1)
-        self.switch(False)
-        self.net.asked.clear()
-        self.assertEqual(self.sync(), 0)
-        self.assertEqual(self.net.asked, [])
-        ov = self.m.overview()
-        self.assertEqual((ov['to_review'], ov['transactions']), (0, 0))
-        self.assertNotIn('wallet_transactions', ov)
-        self.assertNotIn('transfers', ov['manual'][0])
-        self.assertEqual(self.m.inbox()['items'], [])
-        self.assertNotIn('wallet', json.dumps([t for t in self.m._tools() if t['name'] == 'money_transactions']))
+        self.assertIn('transfers', self.m.overview()['manual'][0])
+        tool = next(t for t in self.m._tools() if t['name'] == 'money_transactions')
+        self.assertIn('wallet', tool['inputSchema']['properties']['origin']['enum'])
+        self.m._sw_forget_retired()
+        self.assertEqual(json.loads(saved.read_text()), {'bitcoin-wallet': True})
 
     def test_payment_in_lands_in_review_with_its_details(self):
         tx = self.net.send(CLIENT, ME, 12_200 * 10 ** 6, TIP - 5000)

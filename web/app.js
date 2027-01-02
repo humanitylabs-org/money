@@ -91,7 +91,7 @@ const SORTS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['largest
 const SIZES = [['', 'Any size'], ['50', '$50+'], ['100', '$100+'], ['500', '$500+'], ['1000', '$1,000+']];
 function groups() {
   const cats = ['Uncategorized', ...(ov?.categories || [])];
-  const wallets = (ov?.manual || []).filter((m) => (m.kind === 'evm' && ov.wallet_transactions) || (m.kind === 'btcwallet' && ov.bitcoin_wallet));
+  const wallets = (ov?.manual || []).filter((m) => m.kind === 'evm' || (m.kind === 'btcwallet' && ov.bitcoin_wallet));
   const accts = [...(ov?.accounts || []), ...(ov?.local_accounts || []), ...wallets].map((a) => [a.id, a.name]);
   const g = [
     ['show', 'Show', [['todo', 'To review'], ['all', 'Everything']]],
