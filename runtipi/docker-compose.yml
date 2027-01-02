@@ -55,8 +55,8 @@ services:
     volumes:
     - ${APP_DATA_DIR}/data:/data
   # Stock Tor client (official alpine package, pinned). No port and no data: only Finances reaches it, on this app's own
-  # network. It starts asleep and sends nothing until a live Bitcoin wallet is read (switch bitcoin-wallet, off by
-  # default), and sleeps again half an hour later. The image's own health check calls a website through Tor every
+  # network. It starts asleep and sends nothing until a live Bitcoin wallet is read,
+  # and sleeps again half an hour later. The image's own health check calls a website through Tor every
   # minute, so it is off.
   finances-tor:
     image: osminogin/tor-simple:0.4.9.18@sha256:66ef601cad46f8058aaf5f5ce99844bf3ac02754696d283a71cb3e3b7caaad3d

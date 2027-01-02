@@ -772,8 +772,8 @@ def transactions(args, c=None):
     c = c or db()
     try:
         src = active_source(c)
-        # hand-added, bank-file and crypto wallet rows (Bitcoin ones with switch bitcoin-wallet) sit beside the bank's
-        shown = [src, 'import', 'local', *wallet_sources()]
+        # hand-added, bank-file and crypto wallet rows sit beside the bank's
+        shown = [src, 'import', 'local', *WALLET_SOURCES]
         q, p = [SELECT + f" WHERE t.source IN ({','.join('?' * len(shown))})"], shown
         if args.get('origin') == 'bank':
             q.append('AND t.source=?'); p.append(src)
@@ -1363,7 +1363,7 @@ def wallet_refresh(mid=None):
 # bank's. Per wallet and network, `wallet_sync` keeps the blocks still unread as ranges, newest read first: a payment
 # made today shows at once while the 90 days before it fill in, and a network that fails just leaves its range unread for
 # the next sync. Blocks too new to be final are read again every time; what is found there shows as pending.
-WALLET_SOURCES = {'wallet': None, 'bitcoin': 'bitcoin-wallet'}   # tx source -> the switch that shows it, None = always shown
+WALLET_SOURCES = ('wallet', 'bitcoin')   # tx sources of tracked wallets, shown beside the bank's
 TRANSFERS_DAYS = 90
 TRANSFERS_SECONDS = 20       # of older blocks per network and pass; an unfinished backfill goes on in the next pass
 TRANSFERS_PAUSE = 0.2        # between requests to a public node, which answer 429 when asked too fast
@@ -1371,10 +1371,6 @@ TRANSFERS_LOCK = threading.Lock()
 TRANSFERS_KICK = threading.Event()
 EXCHANGE_RE = re.compile(r'\b(coinbase|binance|kraken|bitstamp|bitfinex|gemini|okx|bybit|kucoin|crypto\.com|gate\.io|bitget|mexc|'
                          r'htx|huobi|bitkub|robinhood|bitpanda|exchange)\b', re.I)
-
-
-def wallet_sources():
-    return [src for src, switch in WALLET_SOURCES.items() if not switch or switch_on(switch)]
 
 
 def _coins(v):
@@ -1639,7 +1635,7 @@ def _wallet_loop_once():
     networth()
 
 
-# ---- live Bitcoin wallet (#66, switch bitcoin-wallet): a watch-only key read through Tor or his own server (app/btc.py) ----
+# ---- live Bitcoin wallet (#66, on for everyone): a watch-only key read through Tor or his own server (app/btc.py) ----
 # The key reveals the whole wallet. It lives only in btc_wallet.key (this 0600 database) and leaves it only to make
 # addresses: _btc_status, the one place that describes a wallet to the page and the agent, never selects it.
 # Its payments are tx rows under source 'bitcoin', so review, categories, rules and spending treat them like a bank's.
@@ -1655,7 +1651,8 @@ BTC_DUST = 0.10              # a smaller deposit is dust sent to trace wallets
 def _btc_status(c, mid):
     """What the page and the agent may know about a live Bitcoin wallet."""
     r = c.execute('SELECT fp, label, server, data FROM btc_wallet WHERE id=?', (mid,)).fetchone()
-    d, on = json.loads(r['data']), switch_on('bitcoin-wallet')
+    d = json.loads(r['data'])
+    on = not d.get('paused')
     count = c.execute("SELECT COUNT(*) FROM tx WHERE source='bitcoin' AND account=?", (mid,)).fetchone()[0]
     return {'fingerprint': r['fp'], 'key_type': r['label'], 'server': r['server'], 'via': 'your own server' if r['server'] else 'Tor',
             'addresses': d.get('addresses'), 'as_of': d.get('at'), 'off': not on,
@@ -1675,8 +1672,22 @@ def btc_detail(m):
     if m['as_of'] is None and m['amount'] is not None:
         text += ' · typed in, not read live yet'
     if m['stale']:
-        text += ' · last known balance: ' + (m['error'] or 'live reading is switched off')
+        text += ' · last known balance: ' + (m['error'] or 'live reading is paused')
     return text + (f" · as of {m['as_of']}" if m['as_of'] else '')
+
+
+def _btc_keep_paused():
+    """The retired bitcoin-wallet switch stored as off: he had stopped the look-ups, so an update does not start them
+    again (wizard-os DECISIONS 118). Runs before the stored value is cleared."""
+    if _sw_saved().get('bitcoin-wallet') is not False:
+        return
+    with LOCK:
+        c = db()
+        try:
+            with c:
+                c.execute("UPDATE btc_wallet SET data=json_set(data, '$.paused', 1)")
+        finally:
+            c.close()
 
 
 def _btc_forget(c, mid):
@@ -1687,8 +1698,6 @@ def _btc_forget(c, mid):
 def _btc_save(body):
     """Add a live Bitcoin wallet, turn an existing manual account into one (same id), or change one. An empty key keeps
     the saved one."""
-    if not switch_on('bitcoin-wallet'):
-        raise Problem(400, 'Live Bitcoin wallets are switched off.')
     mid = str(body.get('id') or '') or 'm' + secrets_token()
     text, note = str(body.get('key') or '').strip(), str(body.get('note') or '').strip()[:200] or None
     try:
@@ -1719,11 +1728,12 @@ def _btc_save(body):
                 if not same:
                     _transfers_forget(c, mid)
                 data = json.loads(old['data']) if same else {'since': int(time.time()) - TRANSFERS_DAYS * 86400}
-                again = bool(w) or srv != old['server'] or bool(data.get('error'))   # saving after a failed read tries again
+                again = bool(w) or srv != old['server'] or bool(data.get('error') or data.get('paused'))   # saving after a failed read tries again
                 if again:
                     if w or srv != old['server'] or data.get('new_certificate'):   # he accepts the one his server has now
                         data['pins'] = {}
                     data.update(next=0, error=None, new_certificate=False)
+                    data.pop('paused', None)   # his save, under the line naming who is asked, starts it again
                     if w and same and old['key'] != w.text:
                         data.pop('seen', None)   # the same key written another way can have other addresses
                     key, label = (w.text, w.label) if w else (old['key'], old['label'])
@@ -1737,14 +1747,14 @@ def _btc_save(body):
 
 def btc_refresh(mid):
     """Refresh tapped: read this wallet now, in the background (through Tor it takes a few minutes)."""
-    if not switch_on('bitcoin-wallet'):
-        raise Problem(400, 'Live Bitcoin wallets are switched off.')
     with LOCK:
         c = db()
         try:
             r = c.execute('SELECT data FROM btc_wallet WHERE id=?', (mid,)).fetchone()
             if not r:
                 raise Problem(404, 'No such wallet.')
+            if json.loads(r['data']).get('paused'):
+                raise Problem(400, 'Live reading is paused. Tap Save on this wallet to start it again.')
             with c:
                 c.execute('UPDATE btc_wallet SET data=? WHERE id=?', (json.dumps(dict(json.loads(r['data']), next=0)), mid))
         finally:
@@ -1776,7 +1786,7 @@ def _btc_store(w, got, prices):
         try:
             with c:
                 row = c.execute('SELECT m.name, b.data FROM btc_wallet b JOIN manual m ON m.id=b.id WHERE b.id=? AND b.key=? AND b.server IS ?', (mid, w['key'], w['server'])).fetchone()
-                if not row or not switch_on('bitcoin-wallet'):
+                if not row:
                     return False
                 c.execute("INSERT OR REPLACE INTO accounts VALUES ('bitcoin',?,'Bitcoin wallet',?,NULL,'crypto','USD',NULL,NULL)", (mid, row['name']))
                 if not _transfer_category(c):
@@ -1848,7 +1858,7 @@ def _btc_read(mid):
     def go():
         c = db()
         try:
-            return switch_on('bitcoin-wallet') and bool(c.execute('SELECT 1 FROM btc_wallet WHERE id=? AND key=? AND server IS ?', (mid, w['key'], w['server'])).fetchone())
+            return bool(c.execute('SELECT 1 FROM btc_wallet WHERE id=? AND key=? AND server IS ?', (mid, w['key'], w['server'])).fetchone())
         finally:
             c.close()
     BTC_READING[mid] = 0
@@ -1878,12 +1888,13 @@ def _btc_read(mid):
 
 def btc_due():
     """Read every live Bitcoin wallet whose time has come."""
-    if not switch_on('bitcoin-wallet') or not BTC_LOCK.acquire(blocking=False):
+    if not BTC_LOCK.acquire(blocking=False):
         return
     try:
         c = db()
         try:
-            due = [r['id'] for r in c.execute('SELECT id, data FROM btc_wallet') if json.loads(r['data']).get('next', 0) <= time.time()]
+            rows = [(r['id'], json.loads(r['data'])) for r in c.execute('SELECT id, data FROM btc_wallet')]
+            due = [mid for mid, d in rows if d.get('next', 0) <= time.time() and not d.get('paused')]
         finally:
             c.close()
         new = sum([_btc_read(mid) for mid in due])
@@ -2437,8 +2448,6 @@ def overview():
     finally:
         c.close()
     out['local_accounts'] = local_accounts()
-    if switch_on('bitcoin-wallet'):
-        out['bitcoin_wallet'] = True
     out['actual'] = actual_status()
     cash = sum(a['balance'] or 0 for a in accts if (a['type'] or '') in ('depository', 'checking', 'savings') or re.search(r'check|saving|ckg', (a['name'] or ''), re.I))
     out['cash'] = round(cash, 2)
@@ -2921,7 +2930,7 @@ def _act_accounts(c):
     src = active_source(c)
     ex = _excluded(c)
     out, at = [], {}
-    shown = [src, 'import', 'local', *wallet_sources()]
+    shown = [src, 'import', 'local', *WALLET_SOURCES]
     for a in c.execute(f'''SELECT * FROM accounts WHERE source IN ({','.join('?' * len(shown))})
                           ORDER BY CASE source WHEN ? THEN 0 WHEN 'local' THEN 1 ELSE 2 END, institution, name''',
                        (*shown, src)):
@@ -3193,7 +3202,7 @@ def _act_fingerprint(c):
                   (SELECT COUNT(*) || MAX(id) FROM rules), (SELECT GROUP_CONCAT(name || COALESCE(kind,'') || COALESCE(grp,'') || pos, '|') FROM categories),
                   (SELECT GROUP_CONCAT(source || id || COALESCE(name,'') || COALESCE(balance,''), '|') FROM accounts),
                   (SELECT GROUP_CONCAT(k || COALESCE(v,''), '|') FROM settings WHERE k IN ('source','excluded','merged','import_keep','history'))'''
-    return hashlib.sha1(json.dumps([*c.execute(q).fetchone(), *wallet_sources()]).encode()).hexdigest()
+    return hashlib.sha1(json.dumps([*c.execute(q).fetchone(), *WALLET_SOURCES]).encode()).hexdigest()
 
 
 def actual_copy():
@@ -3460,9 +3469,8 @@ def _tools():
             props['kind']['enum'] = ['btc', 'usd', 'evm']
             props['address'] = {'type': 'string', 'description': 'Public 0x wallet address (kind evm only).'}
             t['inputSchema']['required'] = ['kind']
-            if switch_on('bitcoin-wallet'):
-                t['description'] += (" A Bitcoin wallet read live from its watch-only key (kind btcwallet in money_overview.manual) is set up and changed"
-                                     " only by the owner, on the account's own screen; never ask for its key.")
+            t['description'] += (" A Bitcoin wallet read live from its watch-only key (kind btcwallet in money_overview.manual) is set up and changed"
+                                 " only by the owner, on the account's own screen; never ask for its key.")
         if t['name'] == 'money_transactions':
             t = json.loads(json.dumps(t))
             t['description'] += (" origin wallet = transfers in and out of his tracked crypto wallets, in dollars at the time; each row's chain says"
@@ -3719,15 +3727,8 @@ import threading as _sw_threading
 from pathlib import Path as _SwPath
 from urllib.parse import urlsplit as _sw_urlsplit
 
-SWITCHES = [
-    {'id': 'bitcoin-wallet', 'name': 'Live Bitcoin wallet', 'default': False, 'reason': 'personal-data',
-     'description': 'Read a Bitcoin cold wallet live from its watch-only key, with its payments to review. Looks up its addresses through Tor '
-                    'or your own server.',
-     'cloud': {'sends': "your Bitcoin wallet's addresses, each asked for separately and without your network address",
-               'to': 'mempool.space, mempool.emzy.de or blockstream.info through Tor, or only your own server when you enter one'},
-     'issues': ['humanitylabs-org/money#66']},
-]
-RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets', 'wallet-transactions'}   # now on for everyone (#29, #38, #57, #62); stored values are cleared at start
+SWITCHES = []
+RETIRED_SWITCHES = {'offline-import', 'actual-budget', 'crypto-wallets', 'wallet-transactions', 'bitcoin-wallet'}   # now on for everyone (#29, #38, #57, #62, #66); stored values are cleared at start
 _SW_CONTRACT = 'wizard.app-switches/1'
 _SW_ROUTE = _sw_re.compile(r'(?:/[a-z0-9][a-z0-9-]{0,62})?/api/switches/?')
 _SW_LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}
@@ -3894,6 +3895,7 @@ if __name__ == '__main__':
         except OSError:
             pass
     db().close()
+    _btc_keep_paused()
     _sw_forget_retired()
     threading.Thread(target=_sources_loop, daemon=True).start()
     threading.Thread(target=_scheduler, daemon=True).start()

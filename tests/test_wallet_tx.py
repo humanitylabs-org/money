@@ -106,7 +106,7 @@ class WalletTransactionTests(unittest.TestCase):
     def test_no_switch_and_a_stored_off_is_cleared(self):
         self.assertNotIn('wallet-transactions', [s['id'] for s in self.m.switches_doc()['switches']])
         saved = Path(self.tmp.name, 'switches.json')
-        saved.write_text(json.dumps({'wallet-transactions': False, 'bitcoin-wallet': True}))
+        saved.write_text(json.dumps({'wallet-transactions': False, 'other': True}))
         self.net.send(CLIENT, ME, 12_200 * 10 ** 6, TIP - 5000)
         self.sync()
         self.assertEqual(self.m.overview()['to_review'], 1)
@@ -114,7 +114,7 @@ class WalletTransactionTests(unittest.TestCase):
         tool = next(t for t in self.m._tools() if t['name'] == 'money_transactions')
         self.assertIn('wallet', tool['inputSchema']['properties']['origin']['enum'])
         self.m._sw_forget_retired()
-        self.assertEqual(json.loads(saved.read_text()), {'bitcoin-wallet': True})
+        self.assertEqual(json.loads(saved.read_text()), {'other': True})
 
     def test_payment_in_lands_in_review_with_its_details(self):
         tx = self.net.send(CLIENT, ME, 12_200 * 10 ** 6, TIP - 5000)

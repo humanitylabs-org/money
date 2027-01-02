@@ -1,4 +1,4 @@
-"""Live Bitcoin wallet (#66, switch bitcoin-wallet), against a fake chain served the two real ways: Esplora's HTTP API
+"""Live Bitcoin wallet (#66), against a fake chain served the two real ways: Esplora's HTTP API
 behind a SOCKS proxy that stands in for Tor, and an Electrum server."""
 import calendar
 import contextlib
@@ -242,10 +242,6 @@ class BtcWalletTests(unittest.TestCase):
         self.real_prices, self.m._btc_prices = self.m._btc_prices, lambda stamps: {t: PRICE for t in stamps}
         self.posts = []
         self.m.notify_owner = lambda title, message, *a, **k: self.posts.append((title, message)) or True
-        self.switch(True)
-
-    def switch(self, on):
-        Path(self.tmp.name, 'switches.json').write_text(json.dumps({'bitcoin-wallet': on}))
 
     def add(self, key=ZPUB, **more):
         return self.m.manual_save({'kind': 'btcwallet', 'name': 'Cold storage', 'key': key, **more})['id']
@@ -266,36 +262,40 @@ class BtcWalletTests(unittest.TestCase):
         pay = self.chain.tx([EMPLOYER], [(addr(0, 0), 50_000_000)], 9 * DAY)
         return pay, self.chain.tx([(pay, 0)], [(SHOP, 10_000_000), (addr(1, 0), 39_990_000)], 5 * DAY)
 
-    def test_off_by_default_declared_and_off_changes_nothing(self):
-        sw = next(s for s in self.m.switches_doc()['switches'] if s['id'] == 'bitcoin-wallet')
-        self.assertEqual((sw['default'], sw['reason'], sw['issues'], set(sw['cloud'])), (False, 'personal-data', ['humanitylabs-org/money#66'], {'sends', 'to'}))
+    def test_on_for_everyone_with_no_switch(self):
+        self.assertEqual(self.m.switches_doc()['switches'], [])
         md = (Path(__file__).resolve().parents[1] / 'wizard.md').read_text()
-        self.assertIn('    bitcoin-wallet:\n      sends: ', md)
+        self.assertNotIn('bitcoin-wallet', md)
+        saved = Path(self.tmp.name, 'switches.json')
+        saved.write_text(json.dumps({'bitcoin-wallet': True}))
         self.history()
-        self.add(); self.read()
-        self.assertEqual(self.m.overview()['to_review'], 2)
-        self.switch(False)
+        self.add(); self.m._btc_keep_paused(); self.m._sw_forget_retired(); self.read()
+        self.assertEqual(json.loads(saved.read_text()), {})
+        self.assertEqual((self.account()['amount'], self.account()['off']), (0.3999, False))
+
+    def test_a_wallet_he_switched_off_stays_stopped_until_he_saves_it(self):
+        self.history()
+        mid = self.add(); self.read()
+        saved = Path(self.tmp.name, 'switches.json')
+        saved.write_text(json.dumps({'bitcoin-wallet': False}))
+        self.m._btc_keep_paused(); self.m._sw_forget_retired()
+        self.assertEqual(json.loads(saved.read_text()), {})
         self.chain.asked.clear()
         c = self.m.db()
         with c:
             c.execute("UPDATE btc_wallet SET data=json_set(data, '$.next', 0)")
         c.close()
+        self.m._btc_keep_paused()   # the next start, with nothing stored
         self.read()
         self.assertEqual(self.chain.asked, [])
-        ov = self.m.overview()
-        self.assertEqual((ov['to_review'], ov['manual'][0]['amount'], ov['manual'][0]['off'], ov['manual'][0]['reading']), (0, 0.3999, True, False))
-        self.assertNotIn('bitcoin_wallet', ov)
-        for call in (lambda: self.add(), lambda: self.m.manual_refresh(ov['manual'][0]['id'])):
-            with self.assertRaises(self.m.Problem):
-                call()
-
-    def test_the_owners_flip_is_recorded(self):
-        doc = self.m._sw_set('bitcoin-wallet', True, 'owner@example.com')
-        sw = next(s for s in doc['switches'] if s['id'] == 'bitcoin-wallet')
-        self.assertEqual(sw['owner_flip']['by'], 'owner@example.com')
-        self.assertAlmostEqual(sw['owner_flip']['at'], time.time(), delta=5)
-        doc = self.m._sw_set('bitcoin-wallet', False, 'owner@example.com')
-        self.assertNotIn('owner_flip', next(s for s in doc['switches'] if s['id'] == 'bitcoin-wallet'))
+        a = self.account()
+        self.assertEqual((a['amount'], a['off'], a['stale'], a['reading'], self.m.overview()['to_review']), (0.3999, True, True, False, 2))
+        with self.assertRaises(self.m.Problem):
+            self.m.manual_refresh(mid)
+        self.m.manual_save({'id': mid, 'kind': 'btcwallet', 'name': 'Cold storage'})
+        self.read()
+        self.assertTrue(self.chain.asked)
+        self.assertFalse(self.account()['off'])
 
     def test_balance_and_payments_without_change(self):
         _, sent = self.history()
@@ -622,17 +622,20 @@ class BtcWalletTests(unittest.TestCase):
         c.close()
         self.assertEqual(where, [('btc_wallet', 'key')])
 
-    def test_switched_off_while_reading_stops_at_once(self):
-        self.add()
+    def test_deleted_while_reading_stops_at_once(self):
+        mid = self.add()
         real = self.chain.esplora
 
         def once(path):
-            self.switch(False)
+            try:
+                self.m.manual_delete(mid)
+            except self.m.Problem:
+                pass   # another worker's request got there first
             return real(path)
         self.chain.esplora = once
         self.read()
         self.assertLessEqual(len(self.chain.asked), 2 * btc.TOR_WORKERS)
-        self.assertIsNone(self.account()['error'])
+        self.assertEqual(self.m.overview()['manual'], [])
 
     def test_read_a_few_times_a_day_at_odd_moments(self):
         self.add(); self.read()

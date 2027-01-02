@@ -1,4 +1,4 @@
-"""A Bitcoin wallet read live and watch-only (issue #66, switch bitcoin-wallet).
+"""A Bitcoin wallet read live and watch-only (issue #66).
 
 Three parts, standard library only: the owner's watch-only key -> addresses (BIP32/49/84/86, output descriptors), the
 two ways to look them up (Esplora through Tor, or his own Esplora/Electrum server), and the scan that turns the answers
@@ -48,7 +48,7 @@ class TorDown(LookupFailed):
 
 
 class Stopped(Exception):
-    """The wallet was removed or the feature switched off while it was being read."""
+    """The wallet was removed or changed while it was being read."""
 
 
 # ---------------- curve and keys (public data only, so nothing here needs to be constant-time) ----------------
