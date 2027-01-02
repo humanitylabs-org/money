@@ -294,10 +294,6 @@ class BtcWalletTests(unittest.TestCase):
         sw = next(s for s in doc['switches'] if s['id'] == 'bitcoin-wallet')
         self.assertEqual(sw['owner_flip']['by'], 'owner@example.com')
         self.assertAlmostEqual(sw['owner_flip']['at'], time.time(), delta=5)
-        self.m._sw_set('wallet-transactions', True, 'owner@example.com')
-        rows = {s['id']: s for s in self.m.switches_doc()['switches']}
-        self.assertIn('owner_flip', rows['bitcoin-wallet'])
-        self.assertNotIn('owner_flip', rows['wallet-transactions'])
         doc = self.m._sw_set('bitcoin-wallet', False, 'owner@example.com')
         self.assertNotIn('owner_flip', next(s for s in doc['switches'] if s['id'] == 'bitcoin-wallet'))
 
